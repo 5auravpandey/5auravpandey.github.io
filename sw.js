@@ -4,11 +4,15 @@
  * CacheFirst / StaleWhileRevalidate for versioned CSS, JS, Fonts & Assets.
  */
 
-const CACHE_NAME = "sp-portfolio-cache-v20261112_v22";
+const CACHE_NAME = "sp-portfolio-cache-v20261213_v23";
 
 const PRECACHE_ASSETS = [
   "./",
   "index.html",
+  "youtube/",
+  "youtube/index.html",
+  "youtube/youtube.css?v=20261213_v1",
+  "youtube/youtube.js?v=20261213_v1",
   "assets/favicon.svg",
   "css/style.css?v=20261112_v22",
   "css/transitions.css?v=20261112_v22",
@@ -60,8 +64,15 @@ self.addEventListener("fetch", (event) => {
     return;
   }
 
-  // Never cache external third-party OAuth or Telegram API calls
-  if (request.url.includes("telegram.org") || request.url.includes("oauth.telegram.org")) {
+  // Never cache external third-party OAuth, Telegram, or YouTube API/media calls
+  if (
+    request.url.includes("telegram.org") ||
+    request.url.includes("oauth.telegram.org") ||
+    request.url.includes("youtube.com") ||
+    request.url.includes("youtube-nocookie.com") ||
+    request.url.includes("ytimg.com") ||
+    request.url.includes("googlevideo.com")
+  ) {
     return;
   }
 
@@ -77,6 +88,10 @@ self.addEventListener("fetch", (event) => {
           return networkResponse;
         })
         .catch(() => {
+          const url = new URL(request.url);
+          if (url.pathname === "/youtube" || url.pathname.startsWith("/youtube/")) {
+            return caches.match(request).then((cached) => cached || caches.match("youtube/index.html"));
+          }
           return caches.match(request).then((cached) => cached || caches.match("index.html"));
         })
     );
