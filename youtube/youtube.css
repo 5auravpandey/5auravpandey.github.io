@@ -1843,3 +1843,151 @@ textarea:focus-visible {
     font-size: 16.5px;
   }
 }
+
+/* Password Lock Screen */
+.yt-header[hidden],
+.yt-layout[hidden],
+.yt-lock-screen[hidden],
+.yt-lock-error[hidden] {
+  display: none;
+}
+
+.yt-lock-screen {
+  position: fixed;
+  inset: 0;
+  z-index: 1500;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 24px;
+  background: var(--yt-bg);
+}
+
+.yt-lock-back {
+  position: fixed;
+  top: 16px;
+  left: 16px;
+}
+
+.yt-lock-card {
+  width: 100%;
+  max-width: 310px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+  gap: 14px;
+  transition: opacity 0.14s ease;
+}
+
+.yt-lock-card.is-checking {
+  opacity: 0;
+  pointer-events: none;
+}
+
+.yt-lock-card.is-shaking {
+  animation: yt-lock-shake 0.34s ease;
+}
+
+@keyframes yt-lock-shake {
+  0%, 100% { transform: translateX(0); }
+  25% { transform: translateX(-6px); }
+  50% { transform: translateX(6px); }
+  75% { transform: translateX(-4px); }
+}
+
+.yt-lock-glyph {
+  width: 44px;
+  height: 44px;
+  border-radius: 50%;
+  background: var(--yt-surface);
+  border: 1px solid var(--yt-border);
+  color: var(--yt-text);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.yt-lock-title {
+  margin: 0;
+  font-size: 16px;
+  font-weight: 600;
+  letter-spacing: -0.02em;
+  color: var(--yt-text);
+}
+
+.yt-lock-form {
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.yt-lock-input-wrap {
+  position: relative;
+  width: 100%;
+  display: flex;
+  align-items: center;
+}
+
+.yt-lock-input {
+  width: 100%;
+  height: 40px;
+  padding: 0 38px 0 14px;
+  border-radius: 999px;
+  border: 1px solid var(--yt-border-strong);
+  background: var(--yt-surface);
+  color: var(--yt-text);
+  font-size: 13.5px;
+  transition: border-color 0.15s ease, background-color 0.15s ease;
+}
+
+.yt-lock-input::placeholder {
+  color: var(--yt-text-muted);
+}
+
+.yt-lock-input:focus {
+  outline: none;
+  border-color: var(--yt-text-muted);
+  background: var(--yt-surface-2);
+}
+
+.yt-lock-eye {
+  position: absolute;
+  right: 6px;
+  width: 28px;
+  height: 28px;
+  border-radius: 50%;
+  border: none;
+  background: transparent;
+  color: var(--yt-text-muted);
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  transition: color 0.15s ease, background-color 0.15s ease;
+}
+
+.yt-lock-eye:hover {
+  color: var(--yt-text);
+  background: var(--yt-surface-hover);
+}
+
+.yt-lock-submit {
+  width: 100%;
+  height: 38px;
+  border-radius: 999px;
+  font-size: 13.5px;
+}
+
+.yt-lock-submit:disabled {
+  opacity: 0.6;
+  cursor: wait;
+}
+
+.yt-lock-error {
+  margin: 2px 0 0;
+  font-size: 12px;
+  color: #f87171;
+  min-height: 16px;
+}

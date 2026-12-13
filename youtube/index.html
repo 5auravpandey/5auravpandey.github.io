@@ -21,11 +21,51 @@
   <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500&family=Inter:wght@400;500;600;700&display=swap">
 
   <!-- Styles -->
-  <link rel="stylesheet" href="/youtube/youtube.css?v=20261214_v9">
+  <link rel="stylesheet" href="/youtube/youtube.css?v=20261214_v10">
 </head>
 <body>
+  <!-- Password Lock Screen -->
+  <section id="yt-lock-screen" class="yt-lock-screen" aria-label="Locked">
+    <a href="/" class="yt-icon-btn yt-lock-back" title="Portfolio" aria-label="Back to portfolio">
+      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <path d="M19 12H5"></path>
+        <path d="M12 19l-7-7 7-7"></path>
+      </svg>
+    </a>
+    <div class="yt-lock-card" id="yt-lock-card">
+      <div class="yt-lock-glyph" aria-hidden="true">
+        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+          <rect x="3" y="11" width="18" height="11" rx="2" ry="2"></rect>
+          <path d="M7 11V7a5 5 0 0 1 10 0v4"></path>
+        </svg>
+      </div>
+      <h1 class="yt-lock-title">Locked</h1>
+      <form id="yt-lock-form" class="yt-lock-form" novalidate>
+        <div class="yt-lock-input-wrap">
+          <input
+            type="password"
+            id="yt-lock-password"
+            class="yt-lock-input"
+            placeholder="Password"
+            autocomplete="current-password"
+            aria-label="Password"
+            required
+          >
+          <button type="button" id="yt-lock-toggle" class="yt-lock-eye" title="Show password" aria-label="Show password">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"></path>
+              <circle cx="12" cy="12" r="3"></circle>
+            </svg>
+          </button>
+        </div>
+        <button type="submit" id="yt-lock-submit" class="yt-btn-primary yt-lock-submit">Unlock</button>
+        <p id="yt-lock-error" class="yt-lock-error" role="alert" hidden></p>
+      </form>
+    </div>
+  </section>
+
   <!-- Minimal Top Bar -->
-  <header class="yt-header">
+  <header class="yt-header" id="yt-header" hidden>
     <div class="yt-header-left">
       <a href="/" class="yt-icon-btn yt-back-home" title="sauravpandey.me" aria-label="Back to sauravpandey.me">
         <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
@@ -76,6 +116,12 @@
           <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"></path>
         </svg>
       </button>
+      <button type="button" id="yt-btn-lock" class="yt-icon-btn" title="Lock" aria-label="Lock workspace">
+        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <rect x="3" y="11" width="18" height="11" rx="2" ry="2"></rect>
+          <path d="M7 11V7a5 5 0 0 1 10 0v4"></path>
+        </svg>
+      </button>
       <button type="button" id="yt-btn-theme" class="yt-icon-btn" title="Theme" aria-label="Toggle theme">
         <span id="yt-theme-icon">&#9728;&#65039;</span>
       </button>
@@ -83,7 +129,7 @@
   </header>
 
   <!-- Workspace -->
-  <main class="yt-layout" id="yt-layout">
+  <main class="yt-layout" id="yt-layout" hidden>
     <section class="yt-primary-col" aria-label="Player">
       <div id="yt-file-warning" class="yt-banner yt-banner-warn" hidden>
         Open via HTTP/HTTPS for embeds.
@@ -420,6 +466,6 @@
   <div id="yt-toast" class="yt-toast" role="status" aria-live="polite"></div>
 
   <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.120.0/dist/umd/supabase.min.js" defer></script>
-  <script src="/youtube/youtube.js?v=20261214_v8" defer></script>
+  <script src="/youtube/youtube.js?v=20261214_v10" defer></script>
 </body>
 </html>
