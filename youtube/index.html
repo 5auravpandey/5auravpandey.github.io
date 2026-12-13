@@ -3,12 +3,12 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-  <title>YouTube — Saurav Pandey</title>
-  <meta name="description" content="Watch YouTube videos and playlists cleanly on sauravpandey.me/youtube with queue, saved library, and watch history.">
+  <title>YouTube — sauravpandey.me</title>
+  <meta name="description" content="Watch YouTube videos and playlists cleanly on sauravpandey.me/youtube with queue, saved library, timestamped notes, keyboard shortcuts, and optional YouTube search.">
   <meta name="theme-color" content="#0f0f0f" id="yt-meta-theme-color">
 
   <!-- Security Hardening Headers -->
-  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://www.youtube.com https://s.ytimg.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com data:; img-src 'self' data: https://i.ytimg.com https://img.youtube.com; frame-src 'self' https://www.youtube.com https://www.youtube-nocookie.com; connect-src 'self'; base-uri 'self'; form-action 'self';">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://www.youtube.com https://s.ytimg.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com data:; img-src 'self' data: https://i.ytimg.com https://img.youtube.com; frame-src 'self' https://www.youtube.com https://www.youtube-nocookie.com; connect-src 'self' https://www.googleapis.com; base-uri 'self'; form-action 'self';">
   <meta name="referrer" content="strict-origin-when-cross-origin">
   <meta http-equiv="X-Content-Type-Options" content="nosniff">
 
@@ -21,7 +21,7 @@
   <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500&family=Inter:wght@400;500;600;700&display=swap">
 
   <!-- Styles -->
-  <link rel="stylesheet" href="/youtube/youtube.css?v=20261213_v1">
+  <link rel="stylesheet" href="/youtube/youtube.css?v=20261213_v2">
 </head>
 <body>
   <!-- YouTube-Style Top Sticky Bar -->
@@ -34,8 +34,8 @@
           </svg>
         </span>
         <span class="yt-brand-text">YouTube</span>
-        <span class="yt-brand-domain">sauravpandey.me</span>
       </a>
+      <a href="/" class="yt-brand-home" title="Back to sauravpandey.me portfolio">sauravpandey.me</a>
     </div>
 
     <!-- Search / Paste URL Omnibar -->
@@ -45,13 +45,14 @@
           type="text"
           id="yt-omni-input"
           class="yt-search-input"
-          placeholder="Paste any YouTube video/playlist URL or filter your library..."
-          aria-label="Paste a YouTube video URL, playlist URL, ID, or search your saved library"
+          placeholder="Search or paste YouTube URL / ID... (Press /)"
+          aria-label="Search YouTube or saved library, or paste a YouTube video or playlist URL"
           spellcheck="false"
         >
+        <button type="button" id="yt-omni-paste" class="yt-input-action-btn" title="Paste URL from clipboard" aria-label="Paste URL from clipboard">Paste</button>
         <button type="button" id="yt-omni-clear" class="yt-clear-btn" title="Clear input" aria-label="Clear input" hidden>&times;</button>
       </div>
-      <button type="submit" class="yt-search-submit" title="Play or Search" aria-label="Play or Search">
+      <button type="submit" class="yt-search-submit" title="Play URL or Search" aria-label="Play URL or Search">
         <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
           <circle cx="11" cy="11" r="7"></circle>
           <line x1="21" y1="21" x2="16.65" y2="16.65"></line>
@@ -60,14 +61,20 @@
     </form>
 
     <div class="yt-header-actions">
-      <button type="button" id="yt-btn-quick-add" class="yt-icon-pill" title="Add video or playlist URL to queue/library">
-        <span>+ Add URL</span>
+      <button type="button" id="yt-btn-quick-add" class="yt-icon-pill" title="Add video or playlist URL to queue or library">
+        <span>+ Add</span>
       </button>
       <button type="button" id="yt-btn-embed-mode" class="yt-icon-pill" title="Switch between Standard YouTube embed and Privacy-Enhanced (nocookie) embed" aria-pressed="false">
         <span id="yt-embed-mode-label">Standard</span>
       </button>
+      <button type="button" id="yt-btn-shortcuts" class="yt-icon-btn" title="Keyboard shortcuts (?)" aria-label="Keyboard shortcuts">
+        <span>?</span>
+      </button>
+      <button type="button" id="yt-btn-settings" class="yt-icon-btn" title="YouTube search &amp; player settings" aria-label="Settings">
+        <span>&#9881;</span>
+      </button>
       <button type="button" id="yt-btn-theme" class="yt-icon-btn" title="Toggle light/dark theme" aria-label="Toggle light/dark theme">
-        <span id="yt-theme-icon">☀️</span>
+        <span id="yt-theme-icon">&#9728;&#65039;</span>
       </button>
     </div>
   </header>
@@ -94,7 +101,7 @@
           </div>
           <h1>Watch YouTube on sauravpandey.me</h1>
           <p>
-            Paste any YouTube video, Shorts, Live stream, or Playlist link in the top bar to play it right here—with an Up Next queue, saved library, and watch history.
+            Paste any YouTube video, Shorts, Live stream, or Playlist link to watch distraction-free—with Up Next queue, timestamped notes, keyboard shortcuts, and watch history.
           </p>
           <div class="yt-supported-formats">
             <code>youtube.com/watch?v=...</code>
@@ -106,12 +113,22 @@
             <input
               type="text"
               id="yt-stage-input"
-              placeholder="https://www.youtube.com/watch?v=..."
+              placeholder="Paste any YouTube URL or Video ID..."
               aria-label="YouTube URL or Video ID"
               spellcheck="false"
             >
             <button type="submit" class="yt-btn-primary">Watch Now</button>
           </form>
+
+          <!-- Continue Watching Card (rendered dynamically if history exists) -->
+          <div id="yt-resume-card" class="yt-resume-card" hidden>
+            <img id="yt-resume-thumb" src="" alt="" class="yt-resume-thumb">
+            <div class="yt-resume-info">
+              <span class="yt-resume-label">Continue Watching</span>
+              <strong id="yt-resume-title" class="yt-resume-title"></strong>
+            </div>
+            <button type="button" id="yt-btn-resume" class="yt-btn-secondary yt-btn-sm">Resume</button>
+          </div>
         </div>
 
         <!-- Playback Error Overlay -->
@@ -120,7 +137,7 @@
             <h2 id="yt-error-title">Playback Unavailable in Embed</h2>
             <p id="yt-error-desc">The uploader may have disabled embedded playback or the video ID is unavailable.</p>
             <div class="yt-error-actions">
-              <a id="yt-error-external-link" href="https://www.youtube.com" target="_blank" rel="noopener noreferrer" class="yt-btn-primary">Watch on YouTube ↗</a>
+              <a id="yt-error-external-link" href="https://www.youtube.com" target="_blank" rel="noopener noreferrer" class="yt-btn-primary">Watch on YouTube &#8599;</a>
               <button type="button" id="yt-error-dismiss" class="yt-btn-secondary">Dismiss</button>
             </div>
           </div>
@@ -134,6 +151,7 @@
             <div class="yt-watch-badges">
               <span class="yt-kind-badge" id="yt-now-kind">VIDEO</span>
               <span class="yt-id-badge" id="yt-now-id"></span>
+              <span class="yt-id-badge" id="yt-now-playlist-pos" hidden></span>
             </div>
             <h2 class="yt-watch-title" id="yt-now-title">Untitled Video</h2>
             <div class="yt-watch-channel" id="yt-now-channel">YouTube</div>
@@ -142,30 +160,80 @@
 
         <div class="yt-watch-controls">
           <div class="yt-control-group">
-            <button type="button" id="yt-btn-prev" class="yt-chip-btn" title="Play previous in queue" disabled>⏮ Prev</button>
-            <button type="button" id="yt-btn-next" class="yt-chip-btn" title="Play next in queue" disabled>⏭ Next</button>
-            <button type="button" id="yt-btn-autoplay" class="yt-chip-btn is-active" aria-pressed="true" title="Automatically play next queued item when current ends">🔁 Auto-Next: On</button>
-            <button type="button" id="yt-btn-theater" class="yt-chip-btn" aria-pressed="false" title="Toggle Theater Mode">⬜ Theater</button>
+            <button type="button" id="yt-btn-prev" class="yt-chip-btn" title="Previous in queue (Shift+P)" disabled>&#9198; Prev</button>
+            <button type="button" id="yt-btn-next" class="yt-chip-btn" title="Next in queue (Shift+N)" disabled>&#9197; Next</button>
+            <button type="button" id="yt-btn-autoplay" class="yt-chip-btn is-active" aria-pressed="true" title="Automatically play next queued item when current ends">Auto-Next: On</button>
+            <button type="button" id="yt-btn-loop" class="yt-chip-btn" aria-pressed="false" title="Loop current video">Loop: Off</button>
+            <label class="yt-speed-pill" title="Playback speed">
+              <span>Speed</span>
+              <select id="yt-speed-select" aria-label="Playback speed">
+                <option value="0.5">0.5x</option>
+                <option value="0.75">0.75x</option>
+                <option value="1" selected>1x</option>
+                <option value="1.25">1.25x</option>
+                <option value="1.5">1.5x</option>
+                <option value="1.75">1.75x</option>
+                <option value="2">2x</option>
+              </select>
+            </label>
+            <button type="button" id="yt-btn-theater" class="yt-chip-btn" aria-pressed="false" title="Toggle Theater Mode (T)">Theater</button>
+            <button type="button" id="yt-btn-fullscreen" class="yt-chip-btn" title="Fullscreen (F)">Fullscreen</button>
           </div>
           <div class="yt-control-group">
-            <button type="button" id="yt-btn-save" class="yt-chip-btn" title="Save to your local Library">☆ Save</button>
+            <button type="button" id="yt-btn-save" class="yt-chip-btn" title="Save to your local Library">&#9734; Save</button>
             <button type="button" id="yt-btn-enqueue-current" class="yt-chip-btn" title="Add to Up Next Queue">+ Queue</button>
-            <button type="button" id="yt-btn-rename" class="yt-chip-btn" title="Rename saved title">✎ Rename</button>
-            <button type="button" id="yt-btn-copy-link" class="yt-chip-btn" title="Copy shareable sauravpandey.me/youtube link">🔗 Share Link</button>
-            <a id="yt-btn-open-yt" href="https://www.youtube.com" target="_blank" rel="noopener noreferrer" class="yt-chip-btn yt-chip-link" title="Open original video on youtube.com">YouTube ↗</a>
+            <button type="button" id="yt-btn-rename" class="yt-chip-btn" title="Rename saved title">Rename</button>
+            <button type="button" id="yt-btn-copy-link" class="yt-chip-btn" title="Copy shareable sauravpandey.me/youtube link">Share</button>
+            <button type="button" id="yt-btn-copy-time" class="yt-chip-btn" title="Copy link at current timestamp">Share @ Time</button>
+            <a id="yt-btn-open-yt" href="https://www.youtube.com" target="_blank" rel="noopener noreferrer" class="yt-chip-btn yt-chip-link" title="Open original video on youtube.com">YouTube &#8599;</a>
+          </div>
+        </div>
+
+        <!-- Expandable Video Notes & Timestamped Bookmarks (like YouTube Description Box) -->
+        <div class="yt-notes-box" id="yt-notes-box">
+          <div class="yt-notes-header">
+            <button type="button" id="yt-notes-toggle" class="yt-notes-toggle" aria-expanded="false">
+              <span>Notes &amp; Timestamps</span>
+              <span class="yt-notes-preview" id="yt-notes-preview">Add personal study notes or clickable timestamps (e.g. 04:15)</span>
+            </button>
+            <button type="button" id="yt-btn-stamp-time" class="yt-mini-btn" title="Insert current player timestamp into notes">+ Timestamp</button>
+          </div>
+          <div id="yt-notes-body" class="yt-notes-body" hidden>
+            <textarea id="yt-notes-input" class="yt-notes-textarea" rows="4" placeholder="Write notes about this video... Any timestamp like 02:30 or 1:05:10 becomes clickable below."></textarea>
+            <div class="yt-notes-footer">
+              <div id="yt-timestamp-chips" class="yt-timestamp-chips"></div>
+              <span id="yt-notes-saved-hint" class="yt-muted">Saved locally in browser</span>
+            </div>
           </div>
         </div>
       </div>
 
-      <!-- External Search Helper Banner (shown when user types non-URL search text) -->
+      <!-- Live Search Results Section (active when API key is configured in Settings) -->
+      <section class="yt-search-results-section" id="yt-search-results-section" hidden aria-label="YouTube Search Results">
+        <div class="yt-section-bar">
+          <div>
+            <h2 class="yt-section-heading">YouTube Search Results <span id="yt-api-query-label" class="yt-muted"></span></h2>
+          </div>
+          <div style="display: flex; gap: 8px; align-items: center;">
+            <a id="yt-api-open-yt" href="https://www.youtube.com" target="_blank" rel="noopener noreferrer" class="yt-text-btn">Open on YouTube &#8599;</a>
+            <button type="button" id="yt-btn-close-search" class="yt-mini-btn">Close Results</button>
+          </div>
+        </div>
+        <div id="yt-search-results-grid" class="yt-video-grid"></div>
+      </section>
+
+      <!-- External Search Helper Banner (shown when typing text without API key) -->
       <div class="yt-search-helper" id="yt-search-helper" hidden>
         <div class="yt-search-helper-text">
-          Filtering your saved Library &amp; History for <strong id="yt-search-query-label"></strong>.
-          <span class="yt-muted">Want to find a new video on YouTube?</span>
+          Filtering your local Library &amp; History for <strong id="yt-search-query-label"></strong>.
+          <span class="yt-muted">Add a YouTube API key in &#9881; Settings for in-page results, or open YouTube search:</span>
         </div>
-        <a id="yt-external-search-link" href="https://www.youtube.com/results?search_query=" target="_blank" rel="noopener noreferrer" class="yt-btn-secondary yt-btn-sm">
-          Search on YouTube ↗
-        </a>
+        <div style="display: flex; gap: 8px; flex-wrap: wrap;">
+          <button type="button" id="yt-btn-open-settings-inline" class="yt-btn-secondary yt-btn-sm">&#9881; API Search</button>
+          <a id="yt-external-search-link" href="https://www.youtube.com/results?search_query=" target="_blank" rel="noopener noreferrer" class="yt-btn-primary yt-btn-sm">
+            Search on YouTube &#8599;
+          </a>
+        </div>
       </div>
 
       <!-- Library & Browse Grid Section -->
@@ -179,8 +247,8 @@
             <button type="button" class="yt-pill" data-tab="history" role="tab" aria-selected="false">Watch History</button>
           </div>
           <div class="yt-browse-tools">
-            <button type="button" id="yt-btn-export" class="yt-text-btn" title="Export your Library & Queue as JSON">Export JSON</button>
-            <button type="button" id="yt-btn-import" class="yt-text-btn" title="Import Library & Queue JSON">Import JSON</button>
+            <button type="button" id="yt-btn-export" class="yt-text-btn" title="Export your Library, Notes &amp; Queue as JSON">Export JSON</button>
+            <button type="button" id="yt-btn-import" class="yt-text-btn" title="Import Library &amp; Queue JSON">Import JSON</button>
             <input type="file" id="yt-import-file" accept="application/json" hidden>
           </div>
         </div>
@@ -208,7 +276,10 @@
 
         <div class="yt-sidebar-toolbar" id="yt-sidebar-toolbar">
           <span class="yt-sidebar-status" id="yt-sidebar-status">Queue is empty</span>
-          <button type="button" id="yt-btn-clear-side" class="yt-text-btn yt-danger-text" hidden>Clear</button>
+          <div style="display: flex; gap: 8px; align-items: center;">
+            <button type="button" id="yt-btn-shuffle-queue" class="yt-text-btn" hidden title="Shuffle Up Next Queue">Shuffle</button>
+            <button type="button" id="yt-btn-clear-side" class="yt-text-btn yt-danger-text" hidden>Clear</button>
+          </div>
         </div>
 
         <div class="yt-sidebar-list" id="yt-sidebar-list">
@@ -227,17 +298,17 @@
       </div>
       <form id="yt-add-form" class="yt-dialog-form">
         <label class="yt-field">
-          <span>YouTube URL or ID *</span>
-          <input type="text" id="yt-add-url" placeholder="https://www.youtube.com/watch?v=... or playlist URL" required spellcheck="false">
+          <span>YouTube URL(s) or ID(s) *</span>
+          <textarea id="yt-add-url" rows="3" placeholder="Paste one or multiple YouTube URLs/IDs (one per line)..." required spellcheck="false"></textarea>
         </label>
         <label class="yt-field">
-          <span>Custom Title (optional)</span>
+          <span>Custom Title (optional, for single URL)</span>
           <input type="text" id="yt-add-title" placeholder="Auto-filled when played if left blank">
         </label>
         <div class="yt-add-options">
           <label class="yt-radio-pill">
             <input type="radio" name="yt-add-dest" value="play" checked>
-            <span>Play Now</span>
+            <span>Play First</span>
           </label>
           <label class="yt-radio-pill">
             <input type="radio" name="yt-add-dest" value="queue">
@@ -256,10 +327,53 @@
     </div>
   </dialog>
 
+  <!-- Settings Modal (Optional In-Page YouTube Data API v3 Search) -->
+  <dialog id="yt-settings-dialog" class="yt-dialog" closedby="any" aria-labelledby="yt-settings-title">
+    <div class="yt-dialog-inner">
+      <div class="yt-dialog-header">
+        <h2 id="yt-settings-title">YouTube Hub Settings</h2>
+        <button type="button" id="yt-settings-close" class="yt-dialog-close" aria-label="Close modal">&times;</button>
+      </div>
+      <form id="yt-settings-form" class="yt-dialog-form">
+        <label class="yt-field">
+          <span>Optional YouTube Data API v3 Key (Enables In-Page Search)</span>
+          <input type="password" id="yt-api-key-input" placeholder="AIzaSy... (stored only in your browser)" autocomplete="off" spellcheck="false">
+        </label>
+        <p class="yt-dialog-help">
+          Create a free API key in Google Cloud Console, enable <strong>YouTube Data API v3</strong>, and restrict it to <code>https://sauravpandey.me/*</code>. Saved only in your browser&#39;s <code>localStorage</code> and never committed to GitHub.
+        </p>
+        <div class="yt-dialog-footer">
+          <button type="button" id="yt-btn-clear-api-key" class="yt-btn-secondary">Remove Key</button>
+          <button type="submit" class="yt-btn-primary">Save Settings</button>
+        </div>
+      </form>
+    </div>
+  </dialog>
+
+  <!-- Keyboard Shortcuts Modal -->
+  <dialog id="yt-shortcuts-dialog" class="yt-dialog" closedby="any" aria-labelledby="yt-shortcuts-title">
+    <div class="yt-dialog-inner">
+      <div class="yt-dialog-header">
+        <h2 id="yt-shortcuts-title">Keyboard Shortcuts</h2>
+        <button type="button" id="yt-shortcuts-close" class="yt-dialog-close" aria-label="Close modal">&times;</button>
+      </div>
+      <div class="yt-shortcuts-grid">
+        <div class="yt-shortcut-row"><span>Play / Pause</span><kbd>K</kbd> or <kbd>Space</kbd></div>
+        <div class="yt-shortcut-row"><span>Seek Back / Forward 10s</span><kbd>J</kbd> / <kbd>L</kbd></div>
+        <div class="yt-shortcut-row"><span>Seek Back / Forward 5s</span><kbd>&larr;</kbd> / <kbd>&rarr;</kbd></div>
+        <div class="yt-shortcut-row"><span>Mute / Unmute</span><kbd>M</kbd></div>
+        <div class="yt-shortcut-row"><span>Theater Mode</span><kbd>T</kbd></div>
+        <div class="yt-shortcut-row"><span>Fullscreen</span><kbd>F</kbd></div>
+        <div class="yt-shortcut-row"><span>Next / Previous in Queue</span><kbd>Shift+N</kbd> / <kbd>Shift+P</kbd></div>
+        <div class="yt-shortcut-row"><span>Focus Search / URL Bar</span><kbd>/</kbd></div>
+      </div>
+    </div>
+  </dialog>
+
   <!-- Toast Notification -->
   <div id="yt-toast" class="yt-toast" role="status" aria-live="polite"></div>
 
   <!-- Scripts -->
-  <script src="/youtube/youtube.js?v=20261213_v1" defer></script>
+  <script src="/youtube/youtube.js?v=20261213_v2" defer></script>
 </body>
 </html>

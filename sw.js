@@ -4,15 +4,15 @@
  * CacheFirst / StaleWhileRevalidate for versioned CSS, JS, Fonts & Assets.
  */
 
-const CACHE_NAME = "sp-portfolio-cache-v20261213_v23";
+const CACHE_NAME = "sp-portfolio-cache-v20261213_v24";
 
 const PRECACHE_ASSETS = [
   "./",
   "index.html",
   "youtube/",
   "youtube/index.html",
-  "youtube/youtube.css?v=20261213_v1",
-  "youtube/youtube.js?v=20261213_v1",
+  "youtube/youtube.css?v=20261213_v2",
+  "youtube/youtube.js?v=20261213_v2",
   "assets/favicon.svg",
   "css/style.css?v=20261112_v22",
   "css/transitions.css?v=20261112_v22",
@@ -71,7 +71,8 @@ self.addEventListener("fetch", (event) => {
     request.url.includes("youtube.com") ||
     request.url.includes("youtube-nocookie.com") ||
     request.url.includes("ytimg.com") ||
-    request.url.includes("googlevideo.com")
+    request.url.includes("googlevideo.com") ||
+    request.url.includes("googleapis.com")
   ) {
     return;
   }
