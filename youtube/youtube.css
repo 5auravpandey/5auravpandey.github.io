@@ -627,6 +627,79 @@ input:focus-visible {
   font-weight: 500;
 }
 
+.yt-quick-pl-bar {
+  margin-top: 12px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: var(--yt-surface);
+  border: 1px solid var(--yt-border);
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.yt-quick-pl-label {
+  font-family: var(--yt-mono);
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--yt-text-muted);
+  white-space: nowrap;
+}
+
+.yt-quick-pl-chips {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.yt-quick-pl-pill {
+  height: 28px;
+  padding: 0 11px;
+  border-radius: 999px;
+  border: 1px solid var(--yt-border);
+  background: var(--yt-surface-2);
+  color: var(--yt-text);
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  transition: background-color 0.14s ease, border-color 0.14s ease, color 0.14s ease;
+}
+
+.yt-quick-pl-pill:hover {
+  background: var(--yt-surface-hover);
+}
+
+.yt-quick-pl-pill.is-in {
+  background: var(--yt-blue-soft);
+  border-color: var(--yt-blue);
+  color: var(--yt-blue);
+  font-weight: 600;
+}
+
+.yt-quick-pl-inline-form {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin-left: auto;
+}
+
+.yt-quick-pl-inline-form input {
+  width: 170px;
+  max-width: 100%;
+  height: 28px;
+  padding: 0 10px;
+  border-radius: 999px;
+  border: 1px solid var(--yt-border);
+  background: var(--yt-bg);
+  color: var(--yt-text);
+  font-size: 12px;
+}
+
 .yt-watch-controls {
   margin-top: 14px;
   display: flex;

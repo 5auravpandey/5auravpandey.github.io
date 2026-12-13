@@ -4,15 +4,15 @@
  * CacheFirst / StaleWhileRevalidate for versioned CSS, JS, Fonts & Assets.
  */
 
-const CACHE_NAME = "sp-portfolio-cache-v20261213_v25";
+const CACHE_NAME = "sp-portfolio-cache-v20261213_v26";
 
 const PRECACHE_ASSETS = [
   "./",
   "index.html",
   "youtube/",
   "youtube/index.html",
-  "youtube/youtube.css?v=20261213_v3",
-  "youtube/youtube.js?v=20261213_v3",
+  "youtube/youtube.css?v=20261213_v4",
+  "youtube/youtube.js?v=20261213_v4",
   "assets/favicon.svg",
   "css/style.css?v=20261112_v22",
   "css/transitions.css?v=20261112_v22",

@@ -394,12 +394,19 @@
   function loadStorage() {
     try {
       const raw = localStorage.getItem(STORAGE_KEY);
-      if (!raw) return;
+      if (!raw) {
+        state.playlists = [createDefaultWatchLater()];
+        return;
+      }
       const parsed = JSON.parse(raw);
       if (!parsed || typeof parsed !== "object") return;
       if (Array.isArray(parsed.queue)) state.queue = parsed.queue.map(sanitizeStoredItem).filter(Boolean);
       if (Array.isArray(parsed.saved)) state.saved = parsed.saved.map(sanitizeStoredItem).filter(Boolean);
-      if (Array.isArray(parsed.playlists)) state.playlists = parsed.playlists.map(sanitizePlaylist).filter(Boolean);
+      if (Array.isArray(parsed.playlists)) {
+        state.playlists = parsed.playlists.map(sanitizePlaylist).filter(Boolean);
+      } else {
+        state.playlists = [createDefaultWatchLater()];
+      }
       if (Array.isArray(parsed.history)) state.history = parsed.history.map(sanitizeStoredItem).filter(Boolean).slice(0, MAX_HISTORY);
       if (parsed.notes && typeof parsed.notes === "object") {
         const cleanNotes = {};
@@ -654,32 +661,42 @@
       if (token) headers.Authorization = `Bearer ${token}`;
 
       const res = await fetch(`https://api.github.com/gists/${encodeURIComponent(gistId)}`, { headers });
-      if (!res.ok) {
-        throw new Error(`GitHub Gist HTTP ${res.status}`);
-      }
-      const gist = await res.json();
-      const files = gist.files || {};
-      const targetFile = files[GIST_FILENAME] || Object.values(files).find(f => f && f.filename && f.filename.endsWith(".json"));
-      if (!targetFile) {
-        throw new Error(`File ${GIST_FILENAME} not found in Gist`);
-      }
+      let gist = null;
+      let rawContent = "";
 
-      let rawContent = targetFile.content || "";
-      if (targetFile.truncated && targetFile.raw_url) {
-        const rawRes = await fetch(targetFile.raw_url);
-        if (rawRes.ok) rawContent = await rawRes.text();
+      if (res.ok) {
+        gist = await res.json();
+        const files = gist.files || {};
+        const targetFile = files[GIST_FILENAME] || Object.values(files).find(f => f && f.filename && f.filename.endsWith(".json"));
+        if (!targetFile) {
+          throw new Error(`File ${GIST_FILENAME} not found in Gist`);
+        }
+        rawContent = targetFile.content || "";
+        if (targetFile.truncated && targetFile.raw_url) {
+          const rawRes = await fetch(targetFile.raw_url);
+          if (rawRes.ok) rawContent = await rawRes.text();
+        }
+      } else if ((res.status === 403 || res.status === 429) && username) {
+        // Fallback to unthrottled raw gist URL if GitHub API rate-limits unauthenticated visitors
+        const rawFallback = await fetch(`https://gist.githubusercontent.com/${encodeURIComponent(username)}/${encodeURIComponent(gistId)}/raw/${GIST_FILENAME}`);
+        if (!rawFallback.ok) {
+          throw new Error(`GitHub Gist HTTP ${res.status}`);
+        }
+        rawContent = await rawFallback.text();
+      } else {
+        throw new Error(`GitHub Gist HTTP ${res.status}`);
       }
 
       const payload = JSON.parse(rawContent);
-      state.cloud.gistId = gist.id;
-      if (gist.owner && gist.owner.login) {
+      state.cloud.gistId = (gist && gist.id) ? gist.id : gistId;
+      if (gist && gist.owner && gist.owner.login) {
         state.cloud.username = gist.owner.login;
       }
-      state.cloud.lastSyncedAt = payload.updatedAt || gist.updated_at || new Date().toISOString();
+      state.cloud.lastSyncedAt = payload.updatedAt || (gist && gist.updated_at) || new Date().toISOString();
       state.cloud.status = "synced";
       state.cloud.statusMessage = `Synced from @${state.cloud.username}`;
       saveCloudConfig();
-      writeCachedCloudPayload(gist.id, payload);
+      writeCachedCloudPayload(state.cloud.gistId, payload);
       applyCloudPayload(payload, { forceReplace: replace });
       updateCloudUI();
       if (!silent) showToast(`Synced ${state.playlists.length} playlist(s) & ${state.saved.length} saved item(s)!`);
@@ -708,6 +725,29 @@
       let gistId = state.cloud.gistId;
       if (!gistId && state.cloud.username) {
         gistId = await discoverPublicGistId(state.cloud.username, token);
+      }
+
+      // Pre-push conflict check: merge remote changes if another device pushed newer edits
+      if (gistId) {
+        try {
+          const checkRes = await fetch(`https://api.github.com/gists/${encodeURIComponent(gistId)}`, {
+            headers: { Accept: "application/vnd.github+json", Authorization: `Bearer ${token}` }
+          });
+          if (checkRes.ok) {
+            const remoteGist = await checkRes.json();
+            const remoteFile = (remoteGist.files || {})[GIST_FILENAME];
+            if (remoteFile && remoteFile.content) {
+              const remotePayload = JSON.parse(remoteFile.content);
+              const remoteTime = Date.parse(remotePayload.updatedAt || remoteGist.updated_at || 0);
+              const localSyncTime = Date.parse(state.cloud.lastSyncedAt || 0);
+              if (remoteTime > localSyncTime && localSyncTime > 0) {
+                applyCloudPayload(remotePayload, { forceReplace: false });
+              }
+            }
+          }
+        } catch (mergeErr) {
+          console.warn("Pre-push merge check skipped:", mergeErr);
+        }
       }
 
       const payload = buildCloudPayload();
@@ -1107,6 +1147,17 @@
    * Custom Playlists Management
    * ======================================================================== */
 
+  function createDefaultWatchLater() {
+    return {
+      id: "pl-watch-later",
+      name: "Watch Later",
+      description: "Quickly add any video you want to watch or save",
+      items: [],
+      createdAt: Date.now(),
+      updatedAt: Date.now()
+    };
+  }
+
   function createPlaylist(name, description = "", initialItem = null) {
     const cleanName = (name || "").trim().slice(0, 80);
     if (!cleanName) return null;
@@ -1317,6 +1368,33 @@
     const qIdx = state.queue.findIndex(q => q.key === item.key);
     if (prevBtn) prevBtn.disabled = !(qIdx > 0);
     if (nextBtn) nextBtn.disabled = !(state.queue.length > 0 && (qIdx === -1 || qIdx < state.queue.length - 1));
+
+    renderQuickPlaylistBar();
+  }
+
+  function renderQuickPlaylistBar() {
+    const chipsEl = document.getElementById("yt-quick-pl-chips");
+    if (!chipsEl || !state.current) return;
+
+    if (!state.playlists.length) {
+      chipsEl.innerHTML = `<span class="yt-muted" style="font-size: 12px;">Create a playlist &rarr;</span>`;
+      return;
+    }
+
+    chipsEl.innerHTML = state.playlists.map(pl => {
+      const isIn = pl.items.some(i => i.key === state.current.key);
+      return `
+        <button
+          type="button"
+          class="yt-quick-pl-pill ${isIn ? "is-in" : ""}"
+          data-quick-pl-id="${escapeHTML(pl.id)}"
+          aria-pressed="${String(isIn)}"
+          title="${isIn ? `Remove from ${escapeHTML(pl.name)}` : `Add to ${escapeHTML(pl.name)}`}">
+          <span>${isIn ? "&#10003;" : "+"}</span>
+          <span>${escapeHTML(pl.name)}</span>
+        </button>
+      `;
+    }).join("");
   }
 
   function renderNotesSection() {
@@ -1421,6 +1499,8 @@
         ? state.playlists.map(pl => `<option value="${escapeHTML(pl.id)}">${escapeHTML(pl.name)} (${pl.items.length})</option>`).join("")
         : `<option value="">No playlists yet</option>`;
     }
+
+    renderQuickPlaylistBar();
 
     if (grid) {
       let filteredPlaylists = state.playlists;
@@ -2000,6 +2080,20 @@
         renderPlaylistViews();
         renderBrowseGrid();
       });
+
+      omniInput.addEventListener("paste", (e) => {
+        const pasted = (e.clipboardData && e.clipboardData.getData("text")) || "";
+        const parsed = parseYouTubeInput(pasted);
+        if (parsed) {
+          e.preventDefault();
+          omniInput.value = pasted.trim();
+          if (omniClear) omniClear.hidden = false;
+          state.filterQuery = "";
+          updateSearchHelper("");
+          playItem(parsed, { autoplay: true });
+          showToast("Playing pasted link! Pick a playlist below to save it.");
+        }
+      });
     }
 
     if (omniClear && omniInput) {
@@ -2062,11 +2156,36 @@
     }
 
     if (stageForm && stageInput) {
+      stageInput.addEventListener("paste", (e) => {
+        const pasted = (e.clipboardData && e.clipboardData.getData("text")) || "";
+        const parsed = parseYouTubeInput(pasted);
+        if (parsed) {
+          e.preventDefault();
+          stageInput.value = pasted.trim();
+          playItem(parsed, { autoplay: true });
+          showToast("Playing pasted link! Pick a playlist below to save it.");
+        }
+      });
+
       stageForm.addEventListener("submit", (e) => {
         e.preventDefault();
         if (!handleUrlInputSubmission(stageInput.value)) {
           showToast("Please enter a valid YouTube video or playlist URL / ID.");
         }
+      });
+    }
+
+    const stageAddPlBtn = document.getElementById("yt-stage-add-pl");
+    if (stageAddPlBtn && stageInput) {
+      stageAddPlBtn.addEventListener("click", () => {
+        const parsed = parseYouTubeInput(stageInput.value);
+        if (!parsed) {
+          showToast("Paste a YouTube link first, then click + Playlist.");
+          stageInput.focus();
+          return;
+        }
+        playItem(parsed, { autoplay: true });
+        openSaveToPlaylistModal(parsed);
       });
     }
 
@@ -2151,6 +2270,38 @@
     if (fullscreenBtn) fullscreenBtn.addEventListener("click", toggleFullscreenPlayer);
     if (saveBtn) saveBtn.addEventListener("click", () => toggleSaveItem(state.current));
     if (addToPlBtn) addToPlBtn.addEventListener("click", () => openSaveToPlaylistModal(state.current));
+
+    const quickPlChips = document.getElementById("yt-quick-pl-chips");
+    const quickPlInlineForm = document.getElementById("yt-quick-pl-inline-form");
+    const quickPlInlineInput = document.getElementById("yt-quick-pl-inline-input");
+
+    if (quickPlChips) {
+      quickPlChips.addEventListener("click", (e) => {
+        const pill = e.target.closest("[data-quick-pl-id]");
+        if (!pill || !state.current) return;
+        const plId = pill.dataset.quickPlId;
+        const pl = state.playlists.find(p => p.id === plId);
+        if (!pl) return;
+        const added = toggleTrackInPlaylist(plId, state.current);
+        renderQuickPlaylistBar();
+        showToast(added ? `Added to "${pl.name}"!` : `Removed from "${pl.name}".`);
+      });
+    }
+
+    if (quickPlInlineForm && quickPlInlineInput) {
+      quickPlInlineForm.addEventListener("submit", (e) => {
+        e.preventDefault();
+        if (!state.current) return;
+        const name = quickPlInlineInput.value.trim();
+        if (!name) return;
+        const created = createPlaylist(name, "", state.current);
+        quickPlInlineInput.value = "";
+        if (created) {
+          renderQuickPlaylistBar();
+          showToast(`Created "${created.name}" and added video!`);
+        }
+      });
+    }
     if (enqueueBtn) enqueueBtn.addEventListener("click", () => enqueueItem(state.current));
 
     if (renameBtn) {
@@ -2890,6 +3041,19 @@
           const delta = (key === "ArrowRight") ? 5 : 10;
           seekToSeconds(state.ytPlayer.getCurrentTime() + delta);
         }
+      }
+    });
+
+    // Auto-retry pending sync on reconnect and softly refresh when returning to tab
+    window.addEventListener("online", () => {
+      if (state.localDirty && state.cloud.autoSync && getCloudToken()) {
+        pushToCloud({ silent: true });
+      }
+    });
+
+    document.addEventListener("visibilitychange", () => {
+      if (document.visibilityState === "visible" && !state.localDirty) {
+        pullFromCloud({ force: false, silent: true, replace: false });
       }
     });
   }

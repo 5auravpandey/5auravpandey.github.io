@@ -21,7 +21,7 @@
   <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500&family=Inter:wght@400;500;600;700&display=swap">
 
   <!-- Styles -->
-  <link rel="stylesheet" href="/youtube/youtube.css?v=20261213_v3">
+  <link rel="stylesheet" href="/youtube/youtube.css?v=20261213_v4">
 </head>
 <body>
   <!-- YouTube-Style Top Sticky Bar -->
@@ -122,6 +122,7 @@
               spellcheck="false"
             >
             <button type="submit" class="yt-btn-primary">Watch Now</button>
+            <button type="button" id="yt-stage-add-pl" class="yt-btn-secondary" title="Play &amp; add this link directly to a playlist">+ Playlist</button>
           </form>
 
           <!-- Continue Watching Card (rendered dynamically if history exists) -->
@@ -160,6 +161,24 @@
             <h2 class="yt-watch-title" id="yt-now-title">Untitled Video</h2>
             <div class="yt-watch-channel" id="yt-now-channel">YouTube</div>
           </div>
+        </div>
+
+        <!-- 1-Click Quick Add to Playlist Bar -->
+        <div class="yt-quick-pl-bar" id="yt-quick-pl-bar" aria-label="Quick Add to Playlist">
+          <span class="yt-quick-pl-label">Add to Playlist:</span>
+          <div class="yt-quick-pl-chips" id="yt-quick-pl-chips">
+            <!-- Populated by youtube.js -->
+          </div>
+          <form class="yt-quick-pl-inline-form" id="yt-quick-pl-inline-form">
+            <input
+              type="text"
+              id="yt-quick-pl-inline-input"
+              placeholder="+ New playlist name..."
+              aria-label="Create new playlist and add current video"
+              maxlength="80"
+            >
+            <button type="submit" class="yt-mini-btn">Create &amp; Add</button>
+          </form>
         </div>
 
         <div class="yt-watch-controls">
@@ -540,6 +559,6 @@
   <div id="yt-toast" class="yt-toast" role="status" aria-live="polite"></div>
 
   <!-- Scripts -->
-  <script src="/youtube/youtube.js?v=20261213_v3" defer></script>
+  <script src="/youtube/youtube.js?v=20261213_v4" defer></script>
 </body>
 </html>
