@@ -1748,6 +1748,185 @@ input:focus-visible {
   z-index: 2000;
 }
 
+/* Protected Route View & Auth Modal */
+.yt-protected-shell {
+  max-width: 1120px;
+  margin: 0 auto;
+  padding: 28px 24px 56px;
+}
+
+.yt-protected-shell[hidden] {
+  display: none;
+}
+
+.yt-protected-card {
+  max-width: 540px;
+  margin: 40px auto;
+  padding: 28px 24px;
+  border-radius: 16px;
+  background: var(--yt-surface);
+  border: 1px solid var(--yt-border);
+  text-align: center;
+  box-shadow: var(--yt-shadow);
+}
+
+.yt-protected-card[hidden],
+.yt-protected-dashboard[hidden] {
+  display: none;
+}
+
+.yt-protected-card h1 {
+  margin: 12px 0 8px;
+  font-size: 22px;
+}
+
+.yt-protected-card p {
+  margin: 0 0 20px;
+  color: var(--yt-text-muted);
+  font-size: 14px;
+}
+
+.yt-protected-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-family: var(--yt-mono);
+  font-size: 11px;
+  font-weight: 600;
+  padding: 3px 10px;
+  border-radius: 999px;
+  background: var(--yt-surface-2);
+  border: 1px solid var(--yt-border);
+  color: var(--yt-text-muted);
+}
+
+.yt-protected-badge.is-unlocked {
+  color: #22c55e;
+  border-color: rgba(34, 197, 94, 0.4);
+  background: rgba(34, 197, 94, 0.1);
+}
+
+.yt-protected-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 16px;
+  flex-wrap: wrap;
+  padding-bottom: 16px;
+  border-bottom: 1px solid var(--yt-border);
+}
+
+.yt-protected-head h1 {
+  margin: 8px 0 4px;
+  font-size: 22px;
+}
+
+.yt-protected-actions {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.yt-protected-stats {
+  margin-top: 16px;
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(170px, 1fr));
+  gap: 12px;
+}
+
+.yt-stat-card {
+  padding: 14px 16px;
+  border-radius: 12px;
+  background: var(--yt-surface);
+  border: 1px solid var(--yt-border);
+}
+
+.yt-stat-num {
+  font-size: 22px;
+  font-weight: 700;
+}
+
+.yt-stat-label {
+  font-size: 12px;
+  color: var(--yt-text-muted);
+}
+
+.yt-protected-list-wrap {
+  margin-top: 22px;
+}
+
+.yt-protected-list-wrap h2 {
+  margin: 0 0 12px;
+  font-size: 16px;
+}
+
+.yt-protected-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.yt-protected-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding: 12px 14px;
+  border-radius: 12px;
+  background: var(--yt-surface);
+  border: 1px solid var(--yt-border);
+}
+
+.yt-auth-tabs {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 6px;
+}
+
+.yt-auth-tab {
+  height: 34px;
+  border-radius: 8px;
+  border: 1px solid var(--yt-border);
+  background: var(--yt-surface-2);
+  color: var(--yt-text-muted);
+  font-size: 12.5px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.yt-auth-tab.is-active {
+  background: var(--yt-blue-soft);
+  border-color: var(--yt-blue);
+  color: var(--yt-blue);
+}
+
+.yt-auth-msg {
+  padding: 9px 12px;
+  border-radius: 8px;
+  font-size: 12.5px;
+  border: 1px solid var(--yt-border);
+  background: var(--yt-surface-2);
+}
+
+.yt-auth-msg[hidden] {
+  display: none;
+}
+
+.yt-auth-msg.is-error {
+  border-color: rgba(239, 68, 68, 0.45);
+  background: rgba(239, 68, 68, 0.12);
+  color: #f87171;
+}
+
+.yt-auth-msg.is-ok {
+  border-color: rgba(34, 197, 94, 0.45);
+  background: rgba(34, 197, 94, 0.12);
+  color: #4ade80;
+}
+
 .yt-toast.is-visible {
   opacity: 1;
   transform: translateX(-50%) translateY(0);
@@ -1776,9 +1955,13 @@ input:focus-visible {
   }
 
   .yt-brand-home,
-  #yt-btn-shortcuts,
-  #yt-cloud-label {
+  #yt-btn-shortcuts {
     display: none;
+  }
+
+  .yt-icon-pill {
+    padding: 0 9px;
+    font-size: 12px;
   }
 
   .yt-cloud-two-col {

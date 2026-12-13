@@ -1,41 +1,44 @@
 /**
  * YouTube Hub Controller for sauravpandey.me/youtube
- * Features:
- * - Parses YouTube video/shorts/live/playlist URLs (single or batch)
- * - Official YouTube IFrame API playback with iframe fallback, speed & loop controls
- * - Custom Named Playlists (create, rename, delete, reorder, play all, share link)
- * - Cross-device Cloud Sync via Public GitHub Gist (auto-discovery + pull/push + auto-sync)
- * - Timestamped Video Notes, Up Next Queue with shuffle, Saved Library, Watch History
- * - Optional client-side YouTube Data API v3 Search & Keyboard Shortcuts
+ * Powered by Supabase Auth + Postgres RLS for cross-device Playlists, Saved Library,
+ * Protected Library Route (?view=library), and Private Timestamped Video Notes.
  */
 
 (function () {
   "use strict";
 
-  const STORAGE_KEY = "sp_youtube_hub_v1";
-  const API_KEY_STORAGE = "sp_youtube_api_key_v1";
-  const CLOUD_CONFIG_STORAGE = "sp_youtube_cloud_config_v1";
-  const CLOUD_TOKEN_STORAGE = "sp_youtube_gh_token_v1";
-  const CLOUD_CACHE_STORAGE = "sp_youtube_cloud_cache_v1";
-  const THEME_STORAGE_KEY = "portfolio_theme";
+  const SUPABASE_URL = "https://ralhhxesmqarfjigqcvz.supabase.co";
+  const SUPABASE_PUBLISHABLE_KEY = "sb_publishable_8TP1-Nn1VBQ6PYmuPszGWw_9jRXTkfB";
 
-  const GIST_FILENAME = "sauravpandey-youtube-library.json";
-  const DEFAULT_CLOUD_USERNAME = "5auravpandey";
-  const DEFAULT_CLOUD_GIST_ID = "";
-  const CLOUD_CACHE_TTL_MS = 3 * 60 * 1000;
+  const STORAGE_KEY = "sp_youtube_hub_v2";
+  const LEGACY_STORAGE_KEY = "sp_youtube_hub_v1";
+  const API_KEY_STORAGE = "sp_youtube_api_key_v1";
+  const THEME_STORAGE_KEY = "portfolio_theme";
   const MAX_HISTORY = 60;
 
   const VIDEO_ID_RE = /^[a-zA-Z0-9_-]{11}$/;
   const PLAYLIST_ID_RE = /^[a-zA-Z0-9_-]{10,64}$/;
   const RAW_PLAYLIST_RE = /^(PL|UU|FL|RD|OLAK5uy_|LL)[a-zA-Z0-9_-]{8,64}$/;
-  const GIST_ID_RE = /^[a-f0-9]{16,40}$/i;
   const TIMESTAMP_RE = /\b(?:(\d{1,2}):)?(\d{1,2}):(\d{2})\b/g;
 
+  let sbClient = null;
+  let toastTimer = null;
+  let noteSyncTimer = null;
+
   const state = {
+    user: null,
+    authMode: "signin", // 'signin' | 'signup' | 'otp'
+    protectedViewOpen: false,
+    cloudStatus: "connecting", // 'connecting' | 'synced' | 'offline' | 'error'
+    cloudStatusText: "Connecting to Supabase...",
     current: null,
     queue: [],
-    saved: [],
+    cloudPlaylists: [],
+    localPlaylists: [],
     playlists: [],
+    cloudSaved: [],
+    localSaved: [],
+    saved: [],
     history: [],
     notes: {},
     activeSideTab: "queue",
@@ -50,24 +53,11 @@
     playbackRate: 1,
     theater: false,
     notesOpen: false,
-    localDirty: false,
     ytPlayer: null,
     ytApiPromise: null,
     loadToken: 0,
-    searchCache: new Map(),
-    cloud: {
-      username: DEFAULT_CLOUD_USERNAME,
-      gistId: DEFAULT_CLOUD_GIST_ID,
-      autoSync: true,
-      syncNotes: false,
-      lastSyncedAt: null,
-      status: "local", // 'local' | 'syncing' | 'synced' | 'error'
-      statusMessage: ""
-    }
+    searchCache: new Map()
   };
-
-  let toastTimer = null;
-  let autoPushTimer = null;
 
   function escapeHTML(str) {
     if (str === null || str === undefined) return "";
@@ -110,9 +100,7 @@
   function parseTimestamp(raw) {
     if (!raw) return 0;
     const str = String(raw).trim();
-    if (/^\d+$/.test(str)) {
-      return Math.max(0, parseInt(str, 10));
-    }
+    if (/^\d+$/.test(str)) return Math.max(0, parseInt(str, 10));
     const match = str.match(/^(?:(\d+)h)?(?:(\d+)m)?(?:(\d+)s?)?$/i);
     if (!match) return 0;
     const hours = parseInt(match[1] || "0", 10);
@@ -143,59 +131,13 @@
     } catch (e) {}
   }
 
-  function getCloudToken() {
-    try { return (localStorage.getItem(CLOUD_TOKEN_STORAGE) || "").trim(); } catch (e) { return ""; }
-  }
-
-  function setCloudToken(token) {
-    try {
-      const clean = (token || "").trim();
-      if (clean) localStorage.setItem(CLOUD_TOKEN_STORAGE, clean);
-      else localStorage.removeItem(CLOUD_TOKEN_STORAGE);
-    } catch (e) {}
-  }
-
-  function loadCloudConfig() {
-    try {
-      const raw = localStorage.getItem(CLOUD_CONFIG_STORAGE);
-      if (!raw) return;
-      const parsed = JSON.parse(raw);
-      if (!parsed || typeof parsed !== "object") return;
-      if (typeof parsed.username === "string" && parsed.username.trim()) {
-        state.cloud.username = parsed.username.trim().replace(/^@/, "");
-      }
-      if (typeof parsed.gistId === "string" && GIST_ID_RE.test(parsed.gistId.trim())) {
-        state.cloud.gistId = parsed.gistId.trim();
-      }
-      if (typeof parsed.autoSync === "boolean") state.cloud.autoSync = parsed.autoSync;
-      if (typeof parsed.syncNotes === "boolean") state.cloud.syncNotes = parsed.syncNotes;
-      if (parsed.lastSyncedAt) state.cloud.lastSyncedAt = parsed.lastSyncedAt;
-    } catch (e) {}
-  }
-
-  function saveCloudConfig() {
-    try {
-      localStorage.setItem(CLOUD_CONFIG_STORAGE, JSON.stringify({
-        username: state.cloud.username,
-        gistId: state.cloud.gistId,
-        autoSync: state.cloud.autoSync,
-        syncNotes: state.cloud.syncNotes,
-        lastSyncedAt: state.cloud.lastSyncedAt
-      }));
-    } catch (e) {}
-  }
-
   function parseYouTubeInput(input) {
     if (!input || typeof input !== "string") return null;
     const trimmed = input.trim();
     if (!trimmed) return null;
 
-    if (VIDEO_ID_RE.test(trimmed)) {
-      return buildItem({ kind: "video", videoId: trimmed });
-    }
-    if (RAW_PLAYLIST_RE.test(trimmed)) {
-      return buildItem({ kind: "playlist", listId: trimmed });
-    }
+    if (VIDEO_ID_RE.test(trimmed)) return buildItem({ kind: "video", videoId: trimmed });
+    if (RAW_PLAYLIST_RE.test(trimmed)) return buildItem({ kind: "playlist", listId: trimmed });
 
     let candidate = trimmed;
     if (!/^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(candidate)) {
@@ -264,27 +206,35 @@
     const vid = VIDEO_ID_RE.test(raw.videoId || "") ? raw.videoId : "";
     const list = PLAYLIST_ID_RE.test(raw.listId || "") ? raw.listId : "";
     if (!vid && !list) return null;
+    const key = raw.kind === "playlist" && !vid ? `list:${list}` : `vid:${vid}`;
     return {
-      key: raw.kind === "playlist" && !vid ? `list:${list}` : `vid:${vid}`,
+      id: raw.id || null,
+      userId: raw.user_id || raw.userId || null,
+      source: raw.source || "local",
+      key,
       kind: raw.kind === "playlist" && !vid ? "playlist" : "video",
       videoId: vid,
       listId: list,
       startSeconds: Number.isFinite(Number(raw.startSeconds)) ? Math.max(0, Math.floor(Number(raw.startSeconds))) : 0,
       title: String(raw.title || (vid ? `YouTube Video (${vid})` : `YouTube Playlist (${list})`)).slice(0, 160),
       channel: String(raw.channel || "YouTube").slice(0, 80),
+      isPublic: typeof raw.isPublic === "boolean" ? raw.isPublic : true,
       addedAt: Number(raw.addedAt) || Date.now()
     };
   }
 
-  function sanitizePlaylist(raw) {
+  function sanitizeLocalPlaylist(raw) {
     if (!raw || typeof raw !== "object" || !raw.name) return null;
-    const id = String(raw.id || `pl-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`)
+    const id = String(raw.id || `local-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`)
       .replace(/[^a-zA-Z0-9_-]/g, "")
       .slice(0, 48);
     if (!id) return null;
     const items = Array.isArray(raw.items) ? raw.items.map(sanitizeStoredItem).filter(Boolean) : [];
     return {
       id,
+      source: "local",
+      userId: null,
+      isPublic: true,
       name: String(raw.name).trim().slice(0, 80) || "Untitled Playlist",
       description: String(raw.description || "").trim().slice(0, 240),
       items,
@@ -346,9 +296,8 @@
     const base = getBaseHubUrl();
     if (!pl) return base;
     const params = new URLSearchParams();
-    if (state.cloud.gistId && GIST_ID_RE.test(state.cloud.gistId)) {
-      params.set("gist", state.cloud.gistId);
-      params.set("pl", pl.id);
+    if (pl.source === "cloud" && pl.isPublic) {
+      params.set("pl", String(pl.id));
       return `${base}?${params.toString()}`;
     }
     const compact = {
@@ -385,27 +334,63 @@
       params.set("list", item.listId);
       return `${origin}/embed/videoseries?${params.toString()}`;
     }
-
     if (item.listId) params.set("list", item.listId);
     if (item.startSeconds > 0) params.set("start", String(item.startSeconds));
     return `${origin}/embed/${encodeURIComponent(item.videoId)}?${params.toString()}`;
   }
 
-  function loadStorage() {
+  function rebuildMergedLists() {
+    // Cloud playlists come first, followed by any local browser playlists
+    if (state.user) {
+      state.playlists = [...state.cloudPlaylists];
+      state.saved = [...state.cloudSaved];
+    } else {
+      const hasCloud = state.cloudPlaylists.length > 0;
+      const localToShow = state.localPlaylists.filter(p => !hasCloud || p.items.length > 0);
+      state.playlists = [...state.cloudPlaylists, ...localToShow];
+      const map = new Map();
+      state.cloudSaved.forEach(i => map.set(i.key, i));
+      state.localSaved.forEach(i => { if (!map.has(i.key)) map.set(i.key, i); });
+      state.saved = Array.from(map.values());
+    }
+
+    if (state.activePlaylistId && !state.playlists.some(p => String(p.id) === String(state.activePlaylistId))) {
+      state.activePlaylistId = null;
+    }
+  }
+
+  function createDefaultLocalWatchLater() {
+    return {
+      id: "local-watch-later",
+      source: "local",
+      userId: null,
+      isPublic: true,
+      name: "Watch Later",
+      description: "Saved in this browser (Sign In to save to cloud)",
+      items: [],
+      createdAt: Date.now(),
+      updatedAt: Date.now()
+    };
+  }
+
+  function loadLocalStorage() {
     try {
-      const raw = localStorage.getItem(STORAGE_KEY);
+      const raw = localStorage.getItem(STORAGE_KEY) || localStorage.getItem(LEGACY_STORAGE_KEY);
       if (!raw) {
-        state.playlists = [createDefaultWatchLater()];
+        state.localPlaylists = [createDefaultLocalWatchLater()];
+        rebuildMergedLists();
         return;
       }
       const parsed = JSON.parse(raw);
       if (!parsed || typeof parsed !== "object") return;
       if (Array.isArray(parsed.queue)) state.queue = parsed.queue.map(sanitizeStoredItem).filter(Boolean);
-      if (Array.isArray(parsed.saved)) state.saved = parsed.saved.map(sanitizeStoredItem).filter(Boolean);
-      if (Array.isArray(parsed.playlists)) {
-        state.playlists = parsed.playlists.map(sanitizePlaylist).filter(Boolean);
+      if (Array.isArray(parsed.localSaved || parsed.saved)) {
+        state.localSaved = (parsed.localSaved || parsed.saved).map(s => sanitizeStoredItem({ ...s, source: "local" })).filter(Boolean);
+      }
+      if (Array.isArray(parsed.localPlaylists || parsed.playlists)) {
+        state.localPlaylists = (parsed.localPlaylists || parsed.playlists).map(sanitizeLocalPlaylist).filter(Boolean);
       } else {
-        state.playlists = [createDefaultWatchLater()];
+        state.localPlaylists = [createDefaultLocalWatchLater()];
       }
       if (Array.isArray(parsed.history)) state.history = parsed.history.map(sanitizeStoredItem).filter(Boolean).slice(0, MAX_HISTORY);
       if (parsed.notes && typeof parsed.notes === "object") {
@@ -421,393 +406,496 @@
       if (typeof parsed.autoNext === "boolean") state.autoNext = parsed.autoNext;
       if (typeof parsed.loop === "boolean") state.loop = parsed.loop;
       if (typeof parsed.theater === "boolean") state.theater = parsed.theater;
-      if (typeof parsed.localDirty === "boolean") state.localDirty = parsed.localDirty;
       if ([0.5, 0.75, 1, 1.25, 1.5, 1.75, 2].includes(Number(parsed.playbackRate))) {
         state.playbackRate = Number(parsed.playbackRate);
       }
     } catch (e) {
-      console.warn("Could not read YouTube hub storage:", e);
+      console.warn("Could not read local YouTube hub storage:", e);
     }
+    rebuildMergedLists();
   }
 
-  function saveStorage({ markCloudDirty = false } = {}) {
-    if (markCloudDirty) {
-      state.localDirty = true;
-    }
+  function saveLocalStorage() {
     try {
       localStorage.setItem(STORAGE_KEY, JSON.stringify({
         queue: state.queue,
-        saved: state.saved,
-        playlists: state.playlists,
+        localSaved: state.localSaved,
+        localPlaylists: state.localPlaylists,
         history: state.history.slice(0, MAX_HISTORY),
         notes: state.notes,
         embedMode: state.embedMode,
         autoNext: state.autoNext,
         loop: state.loop,
         playbackRate: state.playbackRate,
-        theater: state.theater,
-        localDirty: state.localDirty
+        theater: state.theater
       }));
     } catch (e) {
-      console.warn("Could not save YouTube hub storage:", e);
+      console.warn("Could not save local YouTube hub storage:", e);
     }
-
-    if (markCloudDirty && state.cloud.autoSync && getCloudToken()) {
-      scheduleAutoPush();
-    }
-  }
-
-  function scheduleAutoPush() {
-    clearTimeout(autoPushTimer);
-    autoPushTimer = setTimeout(() => {
-      pushToCloud({ silent: true });
-    }, 1500);
   }
 
   /* ========================================================================
-   * GitHub Gist Cloud Sync Engine
+   * Supabase Auth, Protected Route & Cloud Sync
    * ======================================================================== */
 
-  function updateCloudUI() {
-    const btn = document.getElementById("yt-btn-cloud");
-    const label = document.getElementById("yt-cloud-label");
+  function initSupabaseClient() {
+    if (window.supabase && typeof window.supabase.createClient === "function") {
+      sbClient = window.supabase.createClient(SUPABASE_URL, SUPABASE_PUBLISHABLE_KEY, {
+        auth: {
+          persistSession: true,
+          autoRefreshToken: true,
+          detectSessionInUrl: true
+        }
+      });
+    } else {
+      state.cloudStatus = "offline";
+      state.cloudStatusText = "Local Mode (Supabase SDK unavailable)";
+    }
+  }
+
+  function getLocalImportCount() {
+    const nonEmptyLocalPls = state.localPlaylists.filter(p => p.items && p.items.length > 0);
+    return nonEmptyLocalPls.length + state.localSaved.length;
+  }
+
+  function mapSupabasePlaylistRow(row) {
+    const rawItems = Array.isArray(row.playlist_items) ? row.playlist_items : [];
+    const sorted = [...rawItems].sort((a, b) => (a.position - b.position) || (a.id - b.id));
+    return {
+      id: String(row.id),
+      dbId: row.id,
+      source: "cloud",
+      userId: row.user_id,
+      isPublic: Boolean(row.is_public),
+      name: row.name,
+      description: row.description || "",
+      items: sorted.map(it => ({
+        id: it.id,
+        playlistId: row.id,
+        source: "cloud",
+        userId: row.user_id,
+        key: it.item_key,
+        kind: it.kind,
+        videoId: it.video_id || "",
+        listId: it.list_id || "",
+        startSeconds: it.start_seconds || 0,
+        title: it.title,
+        channel: it.channel || "YouTube",
+        position: it.position || 0,
+        addedAt: Date.parse(it.created_at || 0) || Date.now()
+      })),
+      createdAt: Date.parse(row.created_at || 0) || Date.now(),
+      updatedAt: Date.parse(row.updated_at || 0) || Date.now()
+    };
+  }
+
+  function mapSupabaseSavedRow(row) {
+    return {
+      id: row.id,
+      source: "cloud",
+      userId: row.user_id,
+      isPublic: Boolean(row.is_public),
+      key: row.item_key,
+      kind: row.kind,
+      videoId: row.video_id || "",
+      listId: row.list_id || "",
+      startSeconds: row.start_seconds || 0,
+      title: row.title,
+      channel: row.channel || "YouTube",
+      addedAt: Date.parse(row.created_at || 0) || Date.now()
+    };
+  }
+
+  async function ensureStarterWatchLaterForUser() {
+    if (!sbClient || !state.user) return;
+    const ownCloud = state.cloudPlaylists.filter(p => p.userId === state.user.id);
+    if (ownCloud.length > 0) return;
+
+    const { data, error } = await sbClient
+      .from("playlists")
+      .insert({
+        user_id: state.user.id,
+        name: "Watch Later",
+        description: "Quickly add any video you want to watch from anywhere",
+        is_public: true
+      })
+      .select("id, user_id, name, description, is_public, created_at, updated_at")
+      .single();
+
+    if (!error && data) {
+      state.cloudPlaylists.unshift(mapSupabasePlaylistRow({ ...data, playlist_items: [] }));
+      rebuildMergedLists();
+    }
+  }
+
+  async function loadCloudData({ silent = true } = {}) {
+    if (!sbClient) {
+      updateAuthAndCloudUI();
+      return;
+    }
+
+    state.cloudStatus = "connecting";
+    state.cloudStatusText = "Syncing with Supabase...";
+    updateAuthAndCloudUI();
+
+    try {
+      const { data: plData, error: plErr } = await sbClient
+        .from("playlists")
+        .select("id, user_id, name, description, is_public, created_at, updated_at, playlist_items(id, item_key, kind, video_id, list_id, start_seconds, title, channel, position, created_at)")
+        .order("updated_at", { ascending: false });
+
+      if (plErr) throw plErr;
+
+      const { data: savedData, error: savedErr } = await sbClient
+        .from("saved_videos")
+        .select("id, user_id, item_key, kind, video_id, list_id, start_seconds, title, channel, is_public, created_at")
+        .order("created_at", { ascending: false });
+
+      if (savedErr) throw savedErr;
+
+      state.cloudPlaylists = (plData || []).map(mapSupabasePlaylistRow);
+      state.cloudSaved = (savedData || []).map(mapSupabaseSavedRow);
+
+      if (state.user) {
+        const { data: notesData, error: notesErr } = await sbClient
+          .from("video_notes")
+          .select("item_key, content")
+          .eq("user_id", state.user.id);
+
+        if (!notesErr && Array.isArray(notesData)) {
+          notesData.forEach(n => {
+            if (n.item_key && n.content) {
+              state.notes[n.item_key] = n.content;
+            }
+          });
+        }
+        await ensureStarterWatchLaterForUser();
+      }
+
+      state.cloudStatus = "synced";
+      state.cloudStatusText = state.user
+        ? `Supabase Cloud • ${state.user.email}`
+        : `Public Supabase Library (${state.cloudPlaylists.length} playlist${state.cloudPlaylists.length === 1 ? "" : "s"})`;
+
+      rebuildMergedLists();
+      updateAuthAndCloudUI();
+      renderNowPlayingMeta();
+      renderNotesSection();
+      renderAllLists();
+      if (state.protectedViewOpen) renderProtectedView();
+      if (!silent) showToast("Refreshed from Supabase!");
+    } catch (err) {
+      console.warn("Supabase fetch error:", err);
+      state.cloudStatus = "error";
+      state.cloudStatusText = "Cloud sync error — using local storage";
+      rebuildMergedLists();
+      updateAuthAndCloudUI();
+      if (!silent) showToast(`Supabase error: ${err.message || "Could not load data"}`);
+    }
+  }
+
+  async function importLocalItemsToSupabase() {
+    if (!sbClient || !state.user) {
+      openAuthDialog("signin");
+      return;
+    }
+
+    let importedCount = 0;
+    const nonEmptyLocalPls = state.localPlaylists.filter(p => p.items && p.items.length > 0);
+
+    for (const localPl of nonEmptyLocalPls) {
+      let targetPl = state.cloudPlaylists.find(
+        p => p.userId === state.user.id && p.name.toLowerCase() === localPl.name.toLowerCase()
+      );
+
+      if (!targetPl) {
+        const { data, error } = await sbClient
+          .from("playlists")
+          .insert({
+            user_id: state.user.id,
+            name: localPl.name,
+            description: localPl.description || "",
+            is_public: true
+          })
+          .select("id, user_id, name, description, is_public, created_at, updated_at")
+          .single();
+
+        if (!error && data) {
+          targetPl = mapSupabasePlaylistRow({ ...data, playlist_items: [] });
+          state.cloudPlaylists.unshift(targetPl);
+        }
+      }
+
+      if (targetPl) {
+        let pos = targetPl.items.length;
+        for (const it of localPl.items) {
+          if (targetPl.items.some(existing => existing.key === it.key)) continue;
+          const { error: itemErr } = await sbClient
+            .from("playlist_items")
+            .upsert({
+              playlist_id: targetPl.dbId,
+              item_key: it.key,
+              kind: it.kind,
+              video_id: it.videoId || "",
+              list_id: it.listId || "",
+              start_seconds: it.startSeconds || 0,
+              title: it.title,
+              channel: it.channel || "YouTube",
+              position: pos++
+            }, { onConflict: "playlist_id,item_key" });
+          if (!itemErr) importedCount++;
+        }
+      }
+    }
+
+    for (const localVid of state.localSaved) {
+      const { error } = await sbClient
+        .from("saved_videos")
+        .upsert({
+          user_id: state.user.id,
+          item_key: localVid.key,
+          kind: localVid.kind,
+          video_id: localVid.videoId || "",
+          list_id: localVid.listId || "",
+          start_seconds: localVid.startSeconds || 0,
+          title: localVid.title,
+          channel: localVid.channel || "YouTube",
+          is_public: true
+        }, { onConflict: "user_id,item_key" });
+      if (!error) importedCount++;
+    }
+
+    state.localPlaylists = [];
+    state.localSaved = [];
+    saveLocalStorage();
+    await loadCloudData({ silent: true });
+    showToast(importedCount ? `Imported ${importedCount} item(s) to Supabase!` : "Local items synced to Supabase!");
+  }
+
+  function updateAuthAndCloudUI() {
+    const authBtn = document.getElementById("yt-btn-auth");
+    const authLabel = document.getElementById("yt-auth-label");
+    const protectedBtn = document.getElementById("yt-btn-protected-view");
+    const protectedLabel = document.getElementById("yt-protected-btn-label");
     const badge = document.getElementById("yt-cloud-banner-badge");
-    const statusBox = document.getElementById("yt-cloud-status-box");
+    const notesHint = document.getElementById("yt-notes-saved-hint");
 
-    const status = state.cloud.status;
-    if (btn) {
-      btn.classList.toggle("is-synced", status === "synced");
-      btn.classList.toggle("is-syncing", status === "syncing");
-      btn.classList.toggle("is-error", status === "error");
+    if (authBtn) {
+      authBtn.classList.toggle("is-synced", Boolean(state.user));
+      authBtn.classList.toggle("is-syncing", state.cloudStatus === "connecting");
+      authBtn.classList.toggle("is-error", state.cloudStatus === "error");
     }
 
-    let shortText = "Cloud Sync";
-    let badgeText = "Local Browser";
-    if (status === "syncing") {
-      shortText = "Syncing...";
-      badgeText = "Syncing with GitHub...";
-    } else if (status === "synced") {
-      shortText = state.localDirty ? "Unsynced Edits" : "Synced";
-      badgeText = state.cloud.gistId
-        ? `Public Gist • @${state.cloud.username}`
-        : `Cloud Synced`;
-    } else if (status === "error") {
-      shortText = "Sync Error";
-      badgeText = "Cloud Sync Unavailable";
+    if (authLabel) {
+      if (state.user) {
+        const email = state.user.email || "Signed In";
+        authLabel.textContent = email.length > 16 ? email.slice(0, 14) + "…" : email;
+      } else {
+        authLabel.textContent = "Sign In";
+      }
     }
 
-    if (label) label.textContent = shortText;
+    if (protectedBtn && protectedLabel) {
+      protectedBtn.setAttribute("aria-pressed", String(state.protectedViewOpen));
+      protectedBtn.classList.toggle("is-active", state.protectedViewOpen);
+      protectedLabel.textContent = state.user ? "🔓 My Library" : "🔒 My Library";
+    }
+
     if (badge) {
-      badge.textContent = badgeText;
-      badge.classList.toggle("is-synced", status === "synced" && !state.localDirty);
+      badge.textContent = state.cloudStatusText;
+      badge.classList.toggle("is-synced", state.cloudStatus === "synced");
     }
 
-    if (statusBox) {
-      const hasToken = Boolean(getCloudToken());
-      const gistLink = state.cloud.gistId
-        ? `<a href="https://gist.github.com/${encodeURIComponent(state.cloud.gistId)}" target="_blank" rel="noopener noreferrer">${escapeHTML(state.cloud.gistId)} &#8599;</a>`
-        : "Not linked yet";
-      const lastTime = state.cloud.lastSyncedAt
-        ? new Date(state.cloud.lastSyncedAt).toLocaleString()
-        : "Never";
-      statusBox.innerHTML = `
-        <div><strong>Status:</strong> ${escapeHTML(state.cloud.statusMessage || badgeText)}</div>
-        <div><strong>Public Gist:</strong> ${gistLink} &bull; <strong>Mode:</strong> ${hasToken ? "Read &amp; Write (Token Active)" : "Public Read-Only"}</div>
-        <div><strong>Last Synced:</strong> ${escapeHTML(lastTime)}${state.localDirty ? " &bull; <em>Unsaved local changes</em>" : ""}</div>
+    if (notesHint) {
+      notesHint.textContent = state.user
+        ? "Synced privately to your Supabase account"
+        : "Saved locally (Sign In to sync notes via Supabase)";
+    }
+
+    updateAuthDialogView();
+  }
+
+  function updateAuthDialogView() {
+    const loggedOut = document.getElementById("yt-auth-logged-out");
+    const loggedIn = document.getElementById("yt-auth-logged-in");
+    const accountBox = document.getElementById("yt-auth-account-box");
+    const importBtn = document.getElementById("yt-auth-import-local");
+    if (!loggedOut || !loggedIn) return;
+
+    if (state.user) {
+      loggedOut.hidden = true;
+      loggedIn.hidden = false;
+      const ownCount = state.cloudPlaylists.filter(p => p.userId === state.user.id).length;
+      if (accountBox) {
+        accountBox.innerHTML = `
+          <div><strong>Signed In:</strong> ${escapeHTML(state.user.email || state.user.id)}</div>
+          <div><strong>User ID:</strong> <code>${escapeHTML(state.user.id)}</code></div>
+          <div><strong>Cloud Playlists:</strong> ${ownCount} &bull; <strong>Saved Videos:</strong> ${state.cloudSaved.filter(s => s.userId === state.user.id).length}</div>
+        `;
+      }
+      if (importBtn) {
+        importBtn.hidden = getLocalImportCount() === 0;
+      }
+    } else {
+      loggedOut.hidden = false;
+      loggedIn.hidden = true;
+    }
+  }
+
+  function setAuthMessage(text, type = "") {
+    const msgEl = document.getElementById("yt-auth-msg");
+    if (!msgEl) return;
+    if (!text) {
+      msgEl.hidden = true;
+      msgEl.textContent = "";
+      msgEl.className = "yt-auth-msg";
+      return;
+    }
+    msgEl.hidden = false;
+    msgEl.textContent = text;
+    msgEl.className = `yt-auth-msg ${type ? `is-${type}` : ""}`;
+  }
+
+  function setAuthMode(mode) {
+    state.authMode = mode;
+    document.querySelectorAll(".yt-auth-tab").forEach(btn => {
+      btn.classList.toggle("is-active", btn.dataset.authMode === mode);
+    });
+    const pwWrap = document.getElementById("yt-auth-password-wrap");
+    const pwInput = document.getElementById("yt-auth-password");
+    const otpWrap = document.getElementById("yt-auth-otp-wrap");
+    const verifyOtpBtn = document.getElementById("yt-auth-verify-otp-btn");
+    const submitBtn = document.getElementById("yt-auth-submit");
+
+    setAuthMessage("");
+
+    if (mode === "otp") {
+      if (pwWrap) pwWrap.hidden = true;
+      if (pwInput) pwInput.required = false;
+      if (otpWrap) otpWrap.hidden = false;
+      if (verifyOtpBtn) verifyOtpBtn.hidden = false;
+      if (submitBtn) submitBtn.textContent = "Send Link / Code";
+    } else {
+      if (pwWrap) pwWrap.hidden = false;
+      if (pwInput) {
+        pwInput.required = true;
+        pwInput.autocomplete = mode === "signup" ? "new-password" : "current-password";
+      }
+      if (otpWrap) otpWrap.hidden = true;
+      if (verifyOtpBtn) verifyOtpBtn.hidden = true;
+      if (submitBtn) submitBtn.textContent = mode === "signup" ? "Create Account" : "Sign In";
+    }
+  }
+
+  function openAuthDialog(mode = "signin") {
+    const dialog = document.getElementById("yt-auth-dialog");
+    if (!dialog) return;
+    setAuthMode(mode);
+    updateAuthDialogView();
+    dialog.showModal();
+    if (!state.user) {
+      const emailEl = document.getElementById("yt-auth-email");
+      if (emailEl) emailEl.focus();
+    }
+  }
+
+  async function setProtectedView(open, { updateHistory = true } = {}) {
+    state.protectedViewOpen = Boolean(open);
+    const protectedEl = document.getElementById("yt-protected-view");
+    const mainLayout = document.getElementById("yt-layout");
+
+    if (protectedEl) protectedEl.hidden = !state.protectedViewOpen;
+    if (mainLayout) mainLayout.hidden = state.protectedViewOpen;
+
+    if (updateHistory && window.location.protocol.startsWith("http")) {
+      try {
+        const url = new URL(window.location.href);
+        if (state.protectedViewOpen) url.searchParams.set("view", "library");
+        else url.searchParams.delete("view");
+        window.history.replaceState(null, "", url.toString());
+      } catch (e) {}
+    }
+
+    if (state.protectedViewOpen && sbClient) {
+      // Protected Route Guard: verify live user JWT with Supabase Auth server
+      try {
+        const { data, error } = await sbClient.auth.getUser();
+        state.user = (!error && data && data.user) ? data.user : null;
+      } catch (e) {
+        state.user = null;
+      }
+    }
+
+    updateAuthAndCloudUI();
+    renderProtectedView();
+  }
+
+  function renderProtectedView() {
+    const gate = document.getElementById("yt-protected-gate");
+    const dash = document.getElementById("yt-protected-dashboard");
+    const meta = document.getElementById("yt-protected-user-meta");
+    const stats = document.getElementById("yt-protected-stats");
+    const list = document.getElementById("yt-protected-playlists-list");
+    const importBtn = document.getElementById("yt-btn-import-local");
+    if (!gate || !dash) return;
+
+    if (!state.user) {
+      gate.hidden = false;
+      dash.hidden = true;
+      return;
+    }
+
+    gate.hidden = true;
+    dash.hidden = false;
+
+    if (meta) {
+      meta.textContent = `Signed in as ${state.user.email || state.user.id}`;
+    }
+
+    if (importBtn) {
+      const count = getLocalImportCount();
+      importBtn.hidden = count === 0;
+      if (count > 0) importBtn.textContent = `Import ${count} Local Item(s) to Cloud`;
+    }
+
+    const ownPlaylists = state.cloudPlaylists.filter(p => p.userId === state.user.id);
+    const ownSaved = state.cloudSaved.filter(s => s.userId === state.user.id);
+    const notesCount = Object.keys(state.notes).length;
+    const totalTracks = ownPlaylists.reduce((acc, p) => acc + p.items.length, 0);
+
+    if (stats) {
+      stats.innerHTML = `
+        <div class="yt-stat-card"><div class="yt-stat-num">${ownPlaylists.length}</div><div class="yt-stat-label">Cloud Playlists</div></div>
+        <div class="yt-stat-card"><div class="yt-stat-num">${totalTracks}</div><div class="yt-stat-label">Playlist Videos</div></div>
+        <div class="yt-stat-card"><div class="yt-stat-num">${ownSaved.length}</div><div class="yt-stat-label">Saved Videos</div></div>
+        <div class="yt-stat-card"><div class="yt-stat-num">${notesCount}</div><div class="yt-stat-label">Private Notes</div></div>
       `;
     }
-  }
 
-  function buildCloudPayload() {
-    const payload = {
-      version: 1,
-      updatedAt: new Date().toISOString(),
-      owner: state.cloud.username || DEFAULT_CLOUD_USERNAME,
-      playlists: state.playlists,
-      saved: state.saved
-    };
-    if (state.cloud.syncNotes) {
-      payload.notes = state.notes;
-    }
-    return payload;
-  }
-
-  async function discoverPublicGistId(username, token) {
-    const cleanUser = (username || "").trim().replace(/^@/, "");
-    if (!cleanUser) return "";
-    const headers = { Accept: "application/vnd.github+json" };
-    if (token) headers.Authorization = `Bearer ${token}`;
-
-    const res = await fetch(`https://api.github.com/users/${encodeURIComponent(cleanUser)}/gists?per_page=30`, { headers });
-    if (!res.ok) {
-      if (res.status === 404) throw new Error(`GitHub user "${cleanUser}" not found`);
-      throw new Error(`GitHub API HTTP ${res.status}`);
-    }
-    const list = await res.json();
-    if (!Array.isArray(list)) return "";
-    const match = list.find(g => g && g.files && g.files[GIST_FILENAME]);
-    return match ? match.id : "";
-  }
-
-  function readCachedCloudPayload(gistId) {
-    try {
-      const raw = localStorage.getItem(CLOUD_CACHE_STORAGE);
-      if (!raw) return null;
-      const cached = JSON.parse(raw);
-      if (!cached || !cached.payload) return null;
-      if (gistId && cached.gistId !== gistId) return null;
-      if ((Date.now() - (cached.fetchedAt || 0)) > CLOUD_CACHE_TTL_MS) return null;
-      return cached;
-    } catch (e) {
-      return null;
-    }
-  }
-
-  function writeCachedCloudPayload(gistId, payload) {
-    try {
-      localStorage.setItem(CLOUD_CACHE_STORAGE, JSON.stringify({
-        gistId,
-        fetchedAt: Date.now(),
-        payload
-      }));
-    } catch (e) {}
-  }
-
-  function applyCloudPayload(payload, { forceReplace = false } = {}) {
-    if (!payload || typeof payload !== "object") return;
-    const incomingPlaylists = Array.isArray(payload.playlists)
-      ? payload.playlists.map(sanitizePlaylist).filter(Boolean)
-      : [];
-    const incomingSaved = Array.isArray(payload.saved)
-      ? payload.saved.map(sanitizeStoredItem).filter(Boolean)
-      : [];
-
-    if (forceReplace || !state.localDirty) {
-      state.playlists = incomingPlaylists;
-      state.saved = incomingSaved;
-      state.localDirty = false;
-    } else {
-      const plMap = new Map(state.playlists.map(p => [p.id, p]));
-      incomingPlaylists.forEach(p => {
-        const existing = plMap.get(p.id);
-        if (!existing || p.updatedAt > existing.updatedAt) {
-          plMap.set(p.id, p);
-        }
-      });
-      state.playlists = Array.from(plMap.values());
-
-      const savedMap = new Map(state.saved.map(s => [s.key, s]));
-      incomingSaved.forEach(s => {
-        if (!savedMap.has(s.key)) savedMap.set(s.key, s);
-      });
-      state.saved = Array.from(savedMap.values());
-    }
-
-    if (payload.notes && typeof payload.notes === "object") {
-      Object.keys(payload.notes).forEach(k => {
-        if (typeof payload.notes[k] === "string" && payload.notes[k].trim()) {
-          state.notes[k] = payload.notes[k].slice(0, 12000);
-        }
-      });
-    }
-
-    if (state.activePlaylistId && !state.playlists.some(p => p.id === state.activePlaylistId)) {
-      state.activePlaylistId = null;
-    }
-
-    saveStorage({ markCloudDirty: false });
-    renderPlaylistViews();
-    renderNowPlayingMeta();
-    renderNotesSection();
-    renderAllLists();
-  }
-
-  async function pullFromCloud({ force = false, silent = false, replace = false } = {}) {
-    const token = getCloudToken();
-    const username = state.cloud.username || DEFAULT_CLOUD_USERNAME;
-    let gistId = state.cloud.gistId || DEFAULT_CLOUD_GIST_ID;
-
-    if (!force && !token) {
-      const cached = readCachedCloudPayload(gistId);
-      if (cached) {
-        if (cached.gistId) state.cloud.gistId = cached.gistId;
-        state.cloud.status = "synced";
-        state.cloud.statusMessage = `Loaded cached public library (${state.playlists.length} playlists)`;
-        applyCloudPayload(cached.payload, { forceReplace: false });
-        updateCloudUI();
-        return true;
-      }
-    }
-
-    state.cloud.status = "syncing";
-    state.cloud.statusMessage = "Fetching from GitHub Gist...";
-    updateCloudUI();
-
-    try {
-      if (!gistId) {
-        gistId = await discoverPublicGistId(username, token);
-        if (!gistId) {
-          state.cloud.status = "local";
-          state.cloud.statusMessage = `No public Gist found yet for @${username}. Create one in Cloud Sync.`;
-          updateCloudUI();
-          if (!silent) showToast(`No public Gist named ${GIST_FILENAME} found yet for @${username}.`);
-          return false;
-        }
-        state.cloud.gistId = gistId;
-        saveCloudConfig();
+    if (list) {
+      if (!ownPlaylists.length) {
+        list.innerHTML = `<div class="yt-grid-empty">No cloud playlists yet. Click "+ New Playlist" to create one.</div>`;
+        return;
       }
 
-      const headers = { Accept: "application/vnd.github+json" };
-      if (token) headers.Authorization = `Bearer ${token}`;
-
-      const res = await fetch(`https://api.github.com/gists/${encodeURIComponent(gistId)}`, { headers });
-      let gist = null;
-      let rawContent = "";
-
-      if (res.ok) {
-        gist = await res.json();
-        const files = gist.files || {};
-        const targetFile = files[GIST_FILENAME] || Object.values(files).find(f => f && f.filename && f.filename.endsWith(".json"));
-        if (!targetFile) {
-          throw new Error(`File ${GIST_FILENAME} not found in Gist`);
-        }
-        rawContent = targetFile.content || "";
-        if (targetFile.truncated && targetFile.raw_url) {
-          const rawRes = await fetch(targetFile.raw_url);
-          if (rawRes.ok) rawContent = await rawRes.text();
-        }
-      } else if ((res.status === 403 || res.status === 429) && username) {
-        // Fallback to unthrottled raw gist URL if GitHub API rate-limits unauthenticated visitors
-        const rawFallback = await fetch(`https://gist.githubusercontent.com/${encodeURIComponent(username)}/${encodeURIComponent(gistId)}/raw/${GIST_FILENAME}`);
-        if (!rawFallback.ok) {
-          throw new Error(`GitHub Gist HTTP ${res.status}`);
-        }
-        rawContent = await rawFallback.text();
-      } else {
-        throw new Error(`GitHub Gist HTTP ${res.status}`);
-      }
-
-      const payload = JSON.parse(rawContent);
-      state.cloud.gistId = (gist && gist.id) ? gist.id : gistId;
-      if (gist && gist.owner && gist.owner.login) {
-        state.cloud.username = gist.owner.login;
-      }
-      state.cloud.lastSyncedAt = payload.updatedAt || (gist && gist.updated_at) || new Date().toISOString();
-      state.cloud.status = "synced";
-      state.cloud.statusMessage = `Synced from @${state.cloud.username}`;
-      saveCloudConfig();
-      writeCachedCloudPayload(state.cloud.gistId, payload);
-      applyCloudPayload(payload, { forceReplace: replace });
-      updateCloudUI();
-      if (!silent) showToast(`Synced ${state.playlists.length} playlist(s) & ${state.saved.length} saved item(s)!`);
-      return true;
-    } catch (err) {
-      state.cloud.status = "error";
-      state.cloud.statusMessage = err.message || "Could not pull from GitHub Gist";
-      updateCloudUI();
-      if (!silent) showToast(`Cloud Sync error: ${err.message}`);
-      return false;
-    }
-  }
-
-  async function pushToCloud({ silent = false } = {}) {
-    const token = getCloudToken();
-    if (!token) {
-      if (!silent) showToast("Enter a GitHub Gist token in Cloud Sync to push changes.");
-      return false;
-    }
-
-    state.cloud.status = "syncing";
-    state.cloud.statusMessage = "Pushing to GitHub Gist...";
-    updateCloudUI();
-
-    try {
-      let gistId = state.cloud.gistId;
-      if (!gistId && state.cloud.username) {
-        gistId = await discoverPublicGistId(state.cloud.username, token);
-      }
-
-      // Pre-push conflict check: merge remote changes if another device pushed newer edits
-      if (gistId) {
-        try {
-          const checkRes = await fetch(`https://api.github.com/gists/${encodeURIComponent(gistId)}`, {
-            headers: { Accept: "application/vnd.github+json", Authorization: `Bearer ${token}` }
-          });
-          if (checkRes.ok) {
-            const remoteGist = await checkRes.json();
-            const remoteFile = (remoteGist.files || {})[GIST_FILENAME];
-            if (remoteFile && remoteFile.content) {
-              const remotePayload = JSON.parse(remoteFile.content);
-              const remoteTime = Date.parse(remotePayload.updatedAt || remoteGist.updated_at || 0);
-              const localSyncTime = Date.parse(state.cloud.lastSyncedAt || 0);
-              if (remoteTime > localSyncTime && localSyncTime > 0) {
-                applyCloudPayload(remotePayload, { forceReplace: false });
-              }
-            }
-          }
-        } catch (mergeErr) {
-          console.warn("Pre-push merge check skipped:", mergeErr);
-        }
-      }
-
-      const payload = buildCloudPayload();
-      const body = {
-        description: "Saurav Pandey YouTube Hub — Public Playlists & Library (sauravpandey.me/youtube)",
-        files: {
-          [GIST_FILENAME]: {
-            content: JSON.stringify(payload, null, 2)
-          }
-        }
-      };
-
-      const headers = {
-        Accept: "application/vnd.github+json",
-        Authorization: `Bearer ${token}`,
-        "Content-Type": "application/json"
-      };
-
-      let res;
-      if (gistId) {
-        res = await fetch(`https://api.github.com/gists/${encodeURIComponent(gistId)}`, {
-          method: "PATCH",
-          headers,
-          body: JSON.stringify(body)
-        });
-      } else {
-        body.public = true;
-        res = await fetch("https://api.github.com/gists", {
-          method: "POST",
-          headers,
-          body: JSON.stringify(body)
-        });
-      }
-
-      const data = await res.json();
-      if (!res.ok) {
-        throw new Error(data.message || `GitHub HTTP ${res.status}`);
-      }
-
-      state.cloud.gistId = data.id;
-      if (data.owner && data.owner.login) {
-        state.cloud.username = data.owner.login;
-      }
-      state.cloud.lastSyncedAt = payload.updatedAt;
-      state.cloud.status = "synced";
-      state.cloud.statusMessage = `Published to public Gist (${data.id.slice(0, 8)}...)`;
-      state.localDirty = false;
-      saveCloudConfig();
-      saveStorage({ markCloudDirty: false });
-      writeCachedCloudPayload(data.id, payload);
-      updateCloudUI();
-
-      if (!silent) showToast("Playlists & library synced to public GitHub Gist!");
-      return true;
-    } catch (err) {
-      state.cloud.status = "error";
-      state.cloud.statusMessage = err.message || "Could not push to GitHub Gist";
-      updateCloudUI();
-      if (!silent) showToast(`Push failed: ${err.message}`);
-      return false;
+      list.innerHTML = ownPlaylists.map(pl => `
+        <div class="yt-protected-row" data-protected-pl-id="${escapeHTML(pl.id)}">
+          <div>
+            <strong>${escapeHTML(pl.name)}</strong>
+            <div class="yt-muted" style="font-size: 12px;">
+              ${pl.items.length} video(s) &bull; ${pl.isPublic ? "Public (anyone can watch)" : "Private (only visible to you)"}
+            </div>
+          </div>
+          <div style="display: flex; gap: 6px; flex-wrap: wrap;">
+            <button type="button" class="yt-mini-btn" data-p-action="play">&#9654; Play</button>
+            <button type="button" class="yt-mini-btn" data-p-action="toggle-public">
+              ${pl.isPublic ? "Make Private" : "Make Public"}
+            </button>
+            <button type="button" class="yt-mini-btn" data-p-action="edit">Edit</button>
+            <button type="button" class="yt-mini-btn yt-danger-text" data-p-action="delete">Delete</button>
+          </div>
+        </div>
+      `).join("");
     }
   }
 
@@ -816,41 +904,26 @@
    * ======================================================================== */
 
   function loadYouTubeIframeAPI() {
-    if (window.YT && typeof window.YT.Player === "function") {
-      return Promise.resolve(window.YT);
-    }
+    if (window.YT && typeof window.YT.Player === "function") return Promise.resolve(window.YT);
     if (state.ytApiPromise) return state.ytApiPromise;
 
     state.ytApiPromise = new Promise((resolve, reject) => {
       let settled = false;
       const timer = setTimeout(() => {
-        if (!settled) {
-          settled = true;
-          reject(new Error("YouTube IFrame API timeout"));
-        }
+        if (!settled) { settled = true; reject(new Error("YouTube IFrame API timeout")); }
       }, 2800);
 
       const prevReady = window.onYouTubeIframeAPIReady;
       window.onYouTubeIframeAPIReady = function () {
-        if (typeof prevReady === "function") {
-          try { prevReady(); } catch (e) {}
-        }
-        if (!settled) {
-          settled = true;
-          clearTimeout(timer);
-          resolve(window.YT);
-        }
+        if (typeof prevReady === "function") { try { prevReady(); } catch (e) {} }
+        if (!settled) { settled = true; clearTimeout(timer); resolve(window.YT); }
       };
 
       const script = document.createElement("script");
       script.src = "https://www.youtube.com/iframe_api";
       script.async = true;
       script.onerror = () => {
-        if (!settled) {
-          settled = true;
-          clearTimeout(timer);
-          reject(new Error("YouTube IFrame API failed to load"));
-        }
+        if (!settled) { settled = true; clearTimeout(timer); reject(new Error("YouTube IFrame API failed")); }
       };
       document.head.appendChild(script);
     });
@@ -892,33 +965,63 @@
     overlay.hidden = false;
   }
 
-  function syncItemMetadata(key, title, channel) {
+  async function syncItemMetadata(key, title, channel) {
     if (!title && !channel) return;
     let changed = false;
+    let updatedTitle = "";
+    let updatedChannel = "";
 
     const applyUpdate = (obj) => {
       if (!obj || obj.key !== key) return;
       if (title && (obj.title.startsWith("YouTube Video (") || obj.title.startsWith("YouTube Playlist ("))) {
         obj.title = title.slice(0, 160);
+        updatedTitle = obj.title;
         changed = true;
       }
       if (channel && obj.channel === "YouTube") {
         obj.channel = channel.slice(0, 80);
+        updatedChannel = obj.channel;
         changed = true;
       }
     };
 
     applyUpdate(state.current);
     state.saved.forEach(applyUpdate);
+    state.localSaved.forEach(applyUpdate);
+    state.cloudSaved.forEach(applyUpdate);
     state.queue.forEach(applyUpdate);
     state.history.forEach(applyUpdate);
     state.playlists.forEach(pl => pl.items.forEach(applyUpdate));
 
     if (changed) {
-      saveStorage({ markCloudDirty: false });
+      saveLocalStorage();
       renderNowPlayingMeta();
       renderPlaylistViews();
       renderAllLists();
+
+      // Persist resolved YouTube metadata to owned Supabase rows
+      if (sbClient && state.user && (updatedTitle || updatedChannel)) {
+        const patch = {};
+        if (updatedTitle) patch.title = updatedTitle;
+        if (updatedChannel) patch.channel = updatedChannel;
+
+        const ownPlaylistIds = state.cloudPlaylists
+          .filter(p => p.userId === state.user.id)
+          .map(p => p.dbId);
+
+        if (ownPlaylistIds.length) {
+          sbClient.from("playlist_items")
+            .update(patch)
+            .eq("item_key", key)
+            .in("playlist_id", ownPlaylistIds)
+            .then(() => {});
+        }
+        sbClient.from("saved_videos")
+          .update(patch)
+          .eq("item_key", key)
+          .eq("user_id", state.user.id)
+          .then(() => {});
+      }
     }
   }
 
@@ -981,6 +1084,10 @@
   async function playItem(rawItem, options = {}) {
     const item = sanitizeStoredItem(rawItem);
     if (!item) return;
+
+    if (state.protectedViewOpen) {
+      setProtectedView(false);
+    }
 
     const { autoplay = true, recordHistory = true, updateUrl = true } = options;
     const token = ++state.loadToken;
@@ -1077,21 +1184,66 @@
     if (state.history.length > MAX_HISTORY) {
       state.history = state.history.slice(0, MAX_HISTORY);
     }
-    saveStorage({ markCloudDirty: false });
+    saveLocalStorage();
   }
 
-  function toggleSaveItem(item) {
+  async function toggleSaveItem(item) {
     if (!item) return;
-    const exists = state.saved.some(s => s.key === item.key);
-    if (exists) {
-      state.saved = state.saved.filter(s => s.key !== item.key);
-      showToast("Removed from Saved Library.");
-    } else {
-      state.saved.unshift({ ...item, addedAt: Date.now() });
-      showToast("Saved to your Library!");
+
+    if (sbClient && state.user) {
+      const existing = state.cloudSaved.find(s => s.key === item.key && s.userId === state.user.id);
+      if (existing) {
+        const { error } = await sbClient
+          .from("saved_videos")
+          .delete()
+          .eq("id", existing.id)
+          .eq("user_id", state.user.id);
+        if (error) {
+          showToast(`Could not remove: ${error.message}`);
+          return;
+        }
+        state.cloudSaved = state.cloudSaved.filter(s => s.id !== existing.id);
+        showToast("Removed from Supabase Library.");
+      } else {
+        const { data, error } = await sbClient
+          .from("saved_videos")
+          .upsert({
+            user_id: state.user.id,
+            item_key: item.key,
+            kind: item.kind,
+            video_id: item.videoId || "",
+            list_id: item.listId || "",
+            start_seconds: item.startSeconds || 0,
+            title: item.title,
+            channel: item.channel || "YouTube",
+            is_public: true
+          }, { onConflict: "user_id,item_key" })
+          .select("*")
+          .single();
+        if (error) {
+          showToast(`Could not save: ${error.message}`);
+          return;
+        }
+        state.cloudSaved.unshift(mapSupabaseSavedRow(data));
+        showToast("Saved to Supabase Library!");
+      }
+      rebuildMergedLists();
+      renderNowPlayingMeta();
+      renderAllLists();
+      if (state.protectedViewOpen) renderProtectedView();
+      return;
     }
-    saveStorage({ markCloudDirty: true });
-    updateCloudUI();
+
+    const exists = state.localSaved.some(s => s.key === item.key);
+    if (exists) {
+      state.localSaved = state.localSaved.filter(s => s.key !== item.key);
+      showToast("Removed from browser library.");
+    } else {
+      state.localSaved.unshift({ ...item, source: "local", addedAt: Date.now() });
+      showToast("Saved in browser — Sign In to sync across devices!");
+    }
+    saveLocalStorage();
+    rebuildMergedLists();
     renderNowPlayingMeta();
     renderAllLists();
   }
@@ -1103,7 +1255,7 @@
       return false;
     }
     state.queue.push({ ...item, addedAt: Date.now() });
-    saveStorage({ markCloudDirty: false });
+    saveLocalStorage();
     renderNowPlayingMeta();
     renderAllLists();
     if (!silent) showToast("Added to Up Next Queue.");
@@ -1132,9 +1284,7 @@
     if (state.ytPlayer && typeof state.ytPlayer.seekTo === "function") {
       try {
         state.ytPlayer.seekTo(target, true);
-        if (typeof state.ytPlayer.playVideo === "function") {
-          state.ytPlayer.playVideo();
-        }
+        if (typeof state.ytPlayer.playVideo === "function") state.ytPlayer.playVideo();
         return;
       } catch (e) {}
     }
@@ -1144,67 +1294,238 @@
   }
 
   /* ========================================================================
-   * Custom Playlists Management
+   * Custom Playlists CRUD (Supabase Cloud + Local Fallback)
    * ======================================================================== */
 
-  function createDefaultWatchLater() {
-    return {
-      id: "pl-watch-later",
-      name: "Watch Later",
-      description: "Quickly add any video you want to watch or save",
-      items: [],
-      createdAt: Date.now(),
-      updatedAt: Date.now()
-    };
+  function isOwnerOfPlaylist(pl) {
+    if (!pl) return false;
+    if (pl.source === "local") return true;
+    return Boolean(state.user && pl.userId === state.user.id);
   }
 
-  function createPlaylist(name, description = "", initialItem = null) {
+  async function createPlaylist(name, description = "", initialItem = null, isPublic = true) {
     const cleanName = (name || "").trim().slice(0, 80);
     if (!cleanName) return null;
-    const pl = {
-      id: `pl-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
+    const cleanDesc = (description || "").trim().slice(0, 240);
+    const cleanInitial = initialItem ? sanitizeStoredItem(initialItem) : null;
+
+    if (sbClient && state.user) {
+      const { data, error } = await sbClient
+        .from("playlists")
+        .insert({
+          user_id: state.user.id,
+          name: cleanName,
+          description: cleanDesc,
+          is_public: Boolean(isPublic)
+        })
+        .select("id, user_id, name, description, is_public, created_at, updated_at")
+        .single();
+
+      if (error) {
+        showToast(`Could not create playlist: ${error.message}`);
+        return null;
+      }
+
+      const newPl = mapSupabasePlaylistRow({ ...data, playlist_items: [] });
+      if (cleanInitial) {
+        const { data: itemRow, error: itemErr } = await sbClient
+          .from("playlist_items")
+          .insert({
+            playlist_id: newPl.dbId,
+            item_key: cleanInitial.key,
+            kind: cleanInitial.kind,
+            video_id: cleanInitial.videoId || "",
+            list_id: cleanInitial.listId || "",
+            start_seconds: cleanInitial.startSeconds || 0,
+            title: cleanInitial.title,
+            channel: cleanInitial.channel || "YouTube",
+            position: 0
+          })
+          .select("*")
+          .single();
+
+        if (!itemErr && itemRow) {
+          newPl.items.push({
+            ...cleanInitial,
+            id: itemRow.id,
+            playlistId: newPl.dbId,
+            source: "cloud",
+            userId: state.user.id,
+            position: 0
+          });
+        }
+      }
+
+      state.cloudPlaylists.unshift(newPl);
+      state.activePlaylistId = newPl.id;
+      rebuildMergedLists();
+      renderPlaylistViews();
+      renderAllLists();
+      if (state.protectedViewOpen) renderProtectedView();
+      return newPl;
+    }
+
+    const localPl = {
+      id: `local-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
+      source: "local",
+      userId: null,
+      isPublic: true,
       name: cleanName,
-      description: (description || "").trim().slice(0, 240),
-      items: initialItem ? [sanitizeStoredItem(initialItem)].filter(Boolean) : [],
+      description: cleanDesc,
+      items: cleanInitial ? [cleanInitial] : [],
       createdAt: Date.now(),
       updatedAt: Date.now()
     };
-    state.playlists.unshift(pl);
-    state.activePlaylistId = pl.id;
-    saveStorage({ markCloudDirty: true });
-    updateCloudUI();
+    state.localPlaylists.unshift(localPl);
+    state.activePlaylistId = localPl.id;
+    saveLocalStorage();
+    rebuildMergedLists();
     renderPlaylistViews();
     renderAllLists();
-    return pl;
+    return localPl;
   }
 
-  function updatePlaylistInfo(id, name, description) {
-    const pl = state.playlists.find(p => p.id === id);
+  async function updatePlaylistInfo(id, name, description, isPublic) {
+    const pl = state.playlists.find(p => String(p.id) === String(id));
     if (!pl) return false;
-    pl.name = (name || "").trim().slice(0, 80) || pl.name;
-    pl.description = (description || "").trim().slice(0, 240);
+    if (!isOwnerOfPlaylist(pl)) {
+      openAuthDialog("signin");
+      showToast("Sign in as the playlist owner to edit.");
+      return false;
+    }
+
+    const cleanName = (name || "").trim().slice(0, 80) || pl.name;
+    const cleanDesc = (description || "").trim().slice(0, 240);
+    const nextPublic = typeof isPublic === "boolean" ? isPublic : pl.isPublic;
+
+    if (pl.source === "cloud" && sbClient && state.user) {
+      const { error } = await sbClient
+        .from("playlists")
+        .update({ name: cleanName, description: cleanDesc, is_public: nextPublic })
+        .eq("id", pl.dbId)
+        .eq("user_id", state.user.id);
+
+      if (error) {
+        showToast(`Could not update playlist: ${error.message}`);
+        return false;
+      }
+    }
+
+    pl.name = cleanName;
+    pl.description = cleanDesc;
+    pl.isPublic = nextPublic;
     pl.updatedAt = Date.now();
-    saveStorage({ markCloudDirty: true });
-    updateCloudUI();
+    if (pl.source === "local") saveLocalStorage();
+    rebuildMergedLists();
     renderPlaylistViews();
     renderAllLists();
+    if (state.protectedViewOpen) renderProtectedView();
     return true;
   }
 
-  function deletePlaylist(id) {
-    state.playlists = state.playlists.filter(p => p.id !== id);
-    if (state.activePlaylistId === id) state.activePlaylistId = null;
-    saveStorage({ markCloudDirty: true });
-    updateCloudUI();
+  async function deletePlaylist(id) {
+    const pl = state.playlists.find(p => String(p.id) === String(id));
+    if (!pl) return;
+    if (!isOwnerOfPlaylist(pl)) {
+      openAuthDialog("signin");
+      showToast("Sign in as the playlist owner to delete.");
+      return;
+    }
+
+    if (pl.source === "cloud" && sbClient && state.user) {
+      const { error } = await sbClient
+        .from("playlists")
+        .delete()
+        .eq("id", pl.dbId)
+        .eq("user_id", state.user.id);
+
+      if (error) {
+        showToast(`Could not delete playlist: ${error.message}`);
+        return;
+      }
+      state.cloudPlaylists = state.cloudPlaylists.filter(p => p.id !== pl.id);
+    } else {
+      state.localPlaylists = state.localPlaylists.filter(p => p.id !== pl.id);
+      saveLocalStorage();
+    }
+
+    if (String(state.activePlaylistId) === String(pl.id)) state.activePlaylistId = null;
+    rebuildMergedLists();
     renderPlaylistViews();
     renderAllLists();
+    if (state.protectedViewOpen) renderProtectedView();
+    showToast("Playlist deleted.");
   }
 
-  function toggleTrackInPlaylist(playlistId, item) {
-    const pl = state.playlists.find(p => p.id === playlistId);
-    const clean = sanitizeStoredItem(item);
-    if (!pl || !clean) return false;
+  async function toggleTrackInPlaylist(playlistId, rawItem) {
+    const pl = state.playlists.find(p => String(p.id) === String(playlistId));
+    const clean = sanitizeStoredItem(rawItem);
+    if (!pl || !clean) return null;
+
+    if (!isOwnerOfPlaylist(pl)) {
+      openAuthDialog("signin");
+      showToast("Sign in to add or remove videos from cloud playlists.");
+      return null;
+    }
+
     const idx = pl.items.findIndex(i => i.key === clean.key);
+
+    if (pl.source === "cloud" && sbClient && state.user) {
+      if (idx >= 0) {
+        const { error } = await sbClient
+          .from("playlist_items")
+          .delete()
+          .eq("playlist_id", pl.dbId)
+          .eq("item_key", clean.key);
+        if (error) {
+          showToast(`Could not remove video: ${error.message}`);
+          return null;
+        }
+        pl.items.splice(idx, 1);
+        pl.updatedAt = Date.now();
+        await sbClient.from("playlists").update({ updated_at: new Date().toISOString() }).eq("id", pl.dbId);
+        renderPlaylistViews();
+        renderAllLists();
+        return false;
+      } else {
+        const position = pl.items.length;
+        const { data, error } = await sbClient
+          .from("playlist_items")
+          .upsert({
+            playlist_id: pl.dbId,
+            item_key: clean.key,
+            kind: clean.kind,
+            video_id: clean.videoId || "",
+            list_id: clean.listId || "",
+            start_seconds: clean.startSeconds || 0,
+            title: clean.title,
+            channel: clean.channel || "YouTube",
+            position
+          }, { onConflict: "playlist_id,item_key" })
+          .select("*")
+          .single();
+
+        if (error) {
+          showToast(`Could not save video: ${error.message}`);
+          return null;
+        }
+        pl.items.push({
+          ...clean,
+          id: data.id,
+          playlistId: pl.dbId,
+          source: "cloud",
+          userId: state.user.id,
+          position
+        });
+        pl.updatedAt = Date.now();
+        await sbClient.from("playlists").update({ updated_at: new Date().toISOString() }).eq("id", pl.dbId);
+        renderPlaylistViews();
+        renderAllLists();
+        return true;
+      }
+    }
+
+    // Local browser playlist
     let added = false;
     if (idx >= 0) {
       pl.items.splice(idx, 1);
@@ -1213,28 +1534,56 @@
       added = true;
     }
     pl.updatedAt = Date.now();
-    saveStorage({ markCloudDirty: true });
-    updateCloudUI();
+    saveLocalStorage();
     renderPlaylistViews();
     renderAllLists();
     return added;
   }
 
+  async function reorderPlaylistTrack(playlistId, idx, delta) {
+    const pl = state.playlists.find(p => String(p.id) === String(playlistId));
+    if (!pl || !isOwnerOfPlaylist(pl)) {
+      openAuthDialog("signin");
+      return;
+    }
+    const nextIdx = idx + delta;
+    if (idx < 0 || nextIdx < 0 || nextIdx >= pl.items.length) return;
+
+    const [moved] = pl.items.splice(idx, 1);
+    pl.items.splice(nextIdx, 0, moved);
+    pl.items.forEach((it, i) => { it.position = i; });
+    pl.updatedAt = Date.now();
+
+    if (pl.source === "cloud" && sbClient && state.user) {
+      await Promise.all(pl.items.map((it, i) => (
+        sbClient.from("playlist_items")
+          .update({ position: i })
+          .eq("playlist_id", pl.dbId)
+          .eq("item_key", it.key)
+      )));
+    } else {
+      saveLocalStorage();
+    }
+
+    renderPlaylistViews();
+    renderAllLists();
+  }
+
   function playCustomPlaylist(playlistId, startIndex = 0) {
-    const pl = state.playlists.find(p => p.id === playlistId);
+    const pl = state.playlists.find(p => String(p.id) === String(playlistId));
     if (!pl || !pl.items.length) {
       showToast("This playlist has no tracks yet.");
       return;
     }
     const safeIdx = Math.max(0, Math.min(startIndex, pl.items.length - 1));
     state.queue = pl.items.map(i => ({ ...i }));
-    saveStorage({ markCloudDirty: false });
+    saveLocalStorage();
     playItem(state.queue[safeIdx], { autoplay: true });
     showToast(`Playing "${pl.name}" (${pl.items.length} tracks)`);
   }
 
   function queueCustomPlaylist(playlistId) {
-    const pl = state.playlists.find(p => p.id === playlistId);
+    const pl = state.playlists.find(p => String(p.id) === String(playlistId));
     if (!pl || !pl.items.length) {
       showToast("This playlist is empty.");
       return;
@@ -1250,14 +1599,22 @@
     const submitBtn = document.getElementById("yt-playlist-submit");
     const nameInput = document.getElementById("yt-playlist-name");
     const descInput = document.getElementById("yt-playlist-desc");
+    const pubInput = document.getElementById("yt-playlist-public");
     if (!dialog) return;
 
+    const existing = editId ? state.playlists.find(p => String(p.id) === String(editId)) : null;
+    if (existing && !isOwnerOfPlaylist(existing)) {
+      openAuthDialog("signin");
+      showToast("Sign in as the playlist owner to edit.");
+      return;
+    }
+
     state.editingPlaylistId = editId;
-    const existing = editId ? state.playlists.find(p => p.id === editId) : null;
     if (titleEl) titleEl.textContent = existing ? "Edit Playlist" : "Create Playlist";
     if (submitBtn) submitBtn.textContent = existing ? "Save Changes" : "Create Playlist";
     if (nameInput) nameInput.value = existing ? existing.name : "";
     if (descInput) descInput.value = existing ? existing.description : "";
+    if (pubInput) pubInput.checked = existing ? existing.isPublic : true;
 
     dialog.showModal();
     if (nameInput) nameInput.focus();
@@ -1279,12 +1636,13 @@
     if (!item || !listEl) return;
 
     if (titleEl) titleEl.textContent = item.title;
-    if (!state.playlists.length) {
-      listEl.innerHTML = `<div class="yt-muted" style="font-size: 13px; padding: 8px 0;">No playlists yet. Create your first playlist below!</div>`;
+    const editablePlaylists = state.playlists.filter(isOwnerOfPlaylist);
+    if (!editablePlaylists.length) {
+      listEl.innerHTML = `<div class="yt-muted" style="font-size: 13px; padding: 8px 0;">${state.user ? "No playlists yet. Create one below!" : "Sign in to edit cloud playlists, or create a browser playlist below."}</div>`;
       return;
     }
 
-    listEl.innerHTML = state.playlists.map(pl => {
+    listEl.innerHTML = editablePlaylists.map(pl => {
       const checked = pl.items.some(i => i.key === item.key);
       return `
         <label class="yt-check-item">
@@ -1359,7 +1717,9 @@
     if (channelEl) channelEl.textContent = item.channel || "YouTube";
     if (openYtLink) openYtLink.href = getWatchUrl(item);
 
-    const isSaved = state.saved.some(s => s.key === item.key);
+    const isSaved = state.user
+      ? state.cloudSaved.some(s => s.key === item.key && s.userId === state.user.id)
+      : state.localSaved.some(s => s.key === item.key);
     if (saveBtn) {
       saveBtn.textContent = isSaved ? "★ Saved" : "☆ Save";
       saveBtn.classList.toggle("is-active", isSaved);
@@ -1376,12 +1736,13 @@
     const chipsEl = document.getElementById("yt-quick-pl-chips");
     if (!chipsEl || !state.current) return;
 
-    if (!state.playlists.length) {
-      chipsEl.innerHTML = `<span class="yt-muted" style="font-size: 12px;">Create a playlist &rarr;</span>`;
+    const editable = state.playlists.filter(isOwnerOfPlaylist);
+    if (!editable.length) {
+      chipsEl.innerHTML = `<span class="yt-muted" style="font-size: 12px;">${state.user ? "Create a playlist →" : "Sign In or create a local playlist →"}</span>`;
       return;
     }
 
-    chipsEl.innerHTML = state.playlists.map(pl => {
+    chipsEl.innerHTML = editable.map(pl => {
       const isIn = pl.items.some(i => i.key === state.current.key);
       return `
         <button
@@ -1459,9 +1820,11 @@
   }
 
   function renderVideoCardHTML(item, options = {}) {
-    const { allowDelete = true, playlistMode = false, index = 0, total = 0 } = options;
+    const { allowDelete = true, playlistMode = false, canEditTrack = true, index = 0, total = 0 } = options;
     const isPlaying = state.current && state.current.key === item.key;
-    const isSaved = state.saved.some(s => s.key === item.key);
+    const isSaved = state.user
+      ? state.cloudSaved.some(s => s.key === item.key && s.userId === state.user.id)
+      : state.saved.some(s => s.key === item.key);
     return `
       <article class="yt-video-card ${isPlaying ? "is-playing" : ""}" data-key="${escapeHTML(item.key)}" data-index="${index}">
         <button type="button" class="yt-thumb-btn" data-action="play" title="Watch ${escapeHTML(item.title)}">
@@ -1477,11 +1840,11 @@
               ${!playlistMode ? `<button type="button" class="yt-mini-btn" data-action="toggle-save">${isSaved ? "★" : "☆"}</button>` : ""}
             </div>
             <div style="display: flex; gap: 4px;">
-              ${playlistMode ? `
+              ${playlistMode && canEditTrack ? `
                 <button type="button" class="yt-mini-btn" data-action="move-up" title="Move left/up" ${index === 0 ? "disabled" : ""}>&#8592;</button>
                 <button type="button" class="yt-mini-btn" data-action="move-down" title="Move right/down" ${index === total - 1 ? "disabled" : ""}>&#8594;</button>
               ` : ""}
-              ${allowDelete ? `<button type="button" class="yt-mini-btn" data-action="delete" title="Remove">&times;</button>` : ""}
+              ${allowDelete && (!playlistMode || canEditTrack) ? `<button type="button" class="yt-mini-btn" data-action="delete" title="Remove">&times;</button>` : ""}
             </div>
           </div>
         </div>
@@ -1494,10 +1857,11 @@
     const detailSection = document.getElementById("yt-playlist-detail");
     const selectEl = document.getElementById("yt-add-playlist-select");
 
+    const editable = state.playlists.filter(isOwnerOfPlaylist);
     if (selectEl) {
-      selectEl.innerHTML = state.playlists.length
-        ? state.playlists.map(pl => `<option value="${escapeHTML(pl.id)}">${escapeHTML(pl.name)} (${pl.items.length})</option>`).join("")
-        : `<option value="">No playlists yet</option>`;
+      selectEl.innerHTML = editable.length
+        ? editable.map(pl => `<option value="${escapeHTML(pl.id)}">${escapeHTML(pl.name)} (${pl.items.length})</option>`).join("")
+        : `<option value="">No editable playlists yet</option>`;
     }
 
     renderQuickPlaylistBar();
@@ -1516,17 +1880,18 @@
       if (!filteredPlaylists.length) {
         grid.innerHTML = `
           <div class="yt-grid-empty">
-            ${state.filterQuery ? "No playlists match your search." : "No custom playlists yet. Click \"+ New Playlist\" to organize videos you can access from anywhere."}
+            ${state.filterQuery ? "No playlists match your search." : "No playlists yet. Sign in and click \"+ New Playlist\" to create a cloud playlist accessible anywhere."}
           </div>
         `;
       } else {
         grid.innerHTML = filteredPlaylists.map(pl => {
           const cover = getPlaylistCoverUrl(pl);
-          const isSelected = state.activePlaylistId === pl.id;
+          const isSelected = String(state.activePlaylistId) === String(pl.id);
+          const tag = pl.source === "local" ? "Local" : (pl.isPublic ? "Public" : "Private");
           return `
             <article class="yt-playlist-card ${isSelected ? "is-selected" : ""}" data-playlist-id="${escapeHTML(pl.id)}">
               <button type="button" class="yt-playlist-cover" data-pl-action="open" title="Open ${escapeHTML(pl.name)}">
-                ${cover ? `<img src="${escapeHTML(cover)}" alt="${escapeHTML(pl.name)}" loading="lazy" class="yt-thumb-img">` : `<div class="yt-thumb-fallback"><span>&#9776;</span><span>PLAYLIST</span></div>`}
+                ${cover ? `<img src="${escapeHTML(cover)}" alt="${escapeHTML(pl.name)}" loading="lazy" class="yt-thumb-img">` : `<div class="yt-thumb-fallback"><span>&#9776;</span><span>${tag.toUpperCase()}</span></div>`}
                 <div class="yt-playlist-overlay">
                   <span>&#9654;</span>
                   <span>${pl.items.length} ${pl.items.length === 1 ? "video" : "videos"}</span>
@@ -1534,11 +1899,11 @@
               </button>
               <div class="yt-playlist-card-body">
                 <h3 class="yt-card-title" data-pl-action="open">${escapeHTML(pl.name)}</h3>
-                <div class="yt-card-meta">${escapeHTML(pl.description || `${pl.items.length} track(s)`)}</div>
+                <div class="yt-card-meta">${escapeHTML(tag)} &bull; ${escapeHTML(pl.description || `${pl.items.length} track(s)`)}</div>
                 <div class="yt-card-actions">
                   <div style="display: flex; gap: 6px;">
                     <button type="button" class="yt-mini-btn" data-pl-action="play-all">&#9654; Play All</button>
-                    <button type="button" class="yt-mini-btn" data-pl-action="open">Manage</button>
+                    <button type="button" class="yt-mini-btn" data-pl-action="open">View</button>
                   </div>
                   <button type="button" class="yt-mini-btn" data-pl-action="share" title="Copy shareable link">Share</button>
                 </div>
@@ -1551,27 +1916,38 @@
 
     if (detailSection) {
       const activePl = state.activePlaylistId
-        ? state.playlists.find(p => p.id === state.activePlaylistId)
+        ? state.playlists.find(p => String(p.id) === String(state.activePlaylistId))
         : null;
       if (!activePl) {
         detailSection.hidden = true;
       } else {
         detailSection.hidden = false;
+        const canEdit = isOwnerOfPlaylist(activePl);
+        const visEl = document.getElementById("yt-detail-visibility-badge");
         const countEl = document.getElementById("yt-detail-count");
         const titleEl = document.getElementById("yt-detail-title");
         const descEl = document.getElementById("yt-detail-desc");
         const tracksGrid = document.getElementById("yt-detail-tracks-grid");
+        const editBtn = document.getElementById("yt-detail-edit");
+        const delBtn = document.getElementById("yt-detail-delete");
 
+        if (visEl) {
+          visEl.textContent = activePl.source === "local"
+            ? "LOCAL PLAYLIST"
+            : (activePl.isPublic ? "PUBLIC PLAYLIST" : "PRIVATE PLAYLIST");
+        }
         if (countEl) countEl.textContent = `${activePl.items.length} ${activePl.items.length === 1 ? "video" : "videos"}`;
         if (titleEl) titleEl.textContent = activePl.name;
-        if (descEl) descEl.textContent = activePl.description || "Use \"+ Playlist\" on any video to add tracks here.";
+        if (descEl) descEl.textContent = activePl.description || "Play tracks in order or add new videos with + Playlist.";
+        if (editBtn) editBtn.hidden = !canEdit;
+        if (delBtn) delBtn.hidden = !canEdit;
 
         if (tracksGrid) {
           if (!activePl.items.length) {
-            tracksGrid.innerHTML = `<div class="yt-grid-empty">This playlist is empty. Play any video or click "+ Playlist" on any card below to add tracks.</div>`;
+            tracksGrid.innerHTML = `<div class="yt-grid-empty">This playlist is empty. Paste any YouTube video link above and add it here in 1 click.</div>`;
           } else {
             tracksGrid.innerHTML = activePl.items.map((item, idx) =>
-              renderVideoCardHTML(item, { allowDelete: true, playlistMode: true, index: idx, total: activePl.items.length })
+              renderVideoCardHTML(item, { allowDelete: true, playlistMode: true, canEditTrack: canEdit, index: idx, total: activePl.items.length })
             ).join("");
           }
         }
@@ -1606,13 +1982,14 @@
       if (shuffleBtn) shuffleBtn.hidden = true;
 
       if (!state.playlists.length) {
-        listEl.innerHTML = `<div class="yt-side-empty">Click "+ New" above to create a playlist synced across your devices via GitHub Gist.</div>`;
+        listEl.innerHTML = `<div class="yt-side-empty">Click "+ New" above to create a playlist synced via Supabase.</div>`;
         return;
       }
 
       listEl.innerHTML = state.playlists.map(pl => {
         const cover = getPlaylistCoverUrl(pl);
-        const isSelected = state.activePlaylistId === pl.id;
+        const isSelected = String(state.activePlaylistId) === String(pl.id);
+        const canEdit = isOwnerOfPlaylist(pl);
         return `
           <div class="yt-side-item ${isSelected ? "is-active" : ""}" data-playlist-id="${escapeHTML(pl.id)}">
             <button type="button" class="yt-side-thumb" data-pl-action="play-all" title="Play ${escapeHTML(pl.name)}">
@@ -1625,7 +2002,7 @@
               <div class="yt-side-actions">
                 <button type="button" class="yt-side-icon-btn" data-pl-action="play-all">&#9654; Play</button>
                 <button type="button" class="yt-side-icon-btn" data-pl-action="open">Open</button>
-                <button type="button" class="yt-side-icon-btn" data-pl-action="delete" title="Delete playlist">&times;</button>
+                ${canEdit ? `<button type="button" class="yt-side-icon-btn" data-pl-action="delete" title="Delete playlist">&times;</button>` : ""}
               </div>
             </div>
           </div>
@@ -1640,14 +2017,14 @@
       else if (tab === "saved") statusEl.textContent = items.length ? `${items.length} saved` : "No saved items";
       else statusEl.textContent = items.length ? `${items.length} watched` : "No watch history";
     }
-    if (clearBtn) clearBtn.hidden = items.length === 0;
+    if (clearBtn) clearBtn.hidden = items.length === 0 || (tab === "saved" && !state.user && state.localSaved.length === 0);
     if (shuffleBtn) shuffleBtn.hidden = !(tab === "queue" && items.length > 1);
 
     if (!items.length) {
       const emptyMsg = tab === "queue"
         ? "Add videos with + Queue or Play All from a playlist."
         : tab === "saved"
-          ? "Click ☆ Save under the player to bookmark videos or playlists here."
+          ? "Click ☆ Save under the player to bookmark videos here."
           : "Videos and playlists you watch will appear here.";
       listEl.innerHTML = `<div class="yt-side-empty">${escapeHTML(emptyMsg)}</div>`;
       return;
@@ -1655,6 +2032,7 @@
 
     listEl.innerHTML = items.map((item, idx) => {
       const isActive = state.current && state.current.key === item.key;
+      const canRemove = tab !== "saved" || item.source === "local" || (state.user && item.userId === state.user.id);
       return `
         <div class="yt-side-item ${isActive ? "is-active" : ""}" data-key="${escapeHTML(item.key)}" data-index="${idx}">
           <button type="button" class="yt-side-thumb" data-action="play" title="Play ${escapeHTML(item.title)}">
@@ -1671,7 +2049,7 @@
                 <button type="button" class="yt-side-icon-btn" data-action="enqueue" title="Add to Up Next Queue">+ Queue</button>
                 <button type="button" class="yt-side-icon-btn" data-action="add-playlist" title="Add to Playlist">+ Pl</button>
               `}
-              <button type="button" class="yt-side-icon-btn" data-action="remove" title="Remove">&times;</button>
+              ${canRemove ? `<button type="button" class="yt-side-icon-btn" data-action="remove" title="Remove">&times;</button>` : ""}
             </div>
           </div>
         </div>
@@ -1729,7 +2107,7 @@
     if (!items.length) {
       const msg = state.filterQuery
         ? `No saved or watched items match "${state.filterQuery}".`
-        : "Your library is empty right now. Paste any YouTube video or playlist URL above to start watching and building your collection.";
+        : "Your library is empty right now. Paste any YouTube video or playlist URL above to start watching.";
       grid.innerHTML = `<div class="yt-grid-empty">${escapeHTML(msg)}</div>`;
       return;
     }
@@ -1798,10 +2176,7 @@
 
       const res = await fetch(endpoint.toString());
       const data = await res.json();
-      if (!res.ok) {
-        const errMsg = data?.error?.message || `HTTP ${res.status}`;
-        throw new Error(errMsg);
-      }
+      if (!res.ok) throw new Error(data?.error?.message || `HTTP ${res.status}`);
 
       const mapped = (data.items || []).map(entry => {
         const idObj = entry.id || {};
@@ -1972,41 +2347,22 @@
       } else if (action === "toggle-save") {
         toggleSaveItem(item);
       } else if (action === "move-up" && playlistMode && state.activePlaylistId && idx > 0) {
-        const pl = state.playlists.find(p => p.id === state.activePlaylistId);
-        if (pl) {
-          const [moved] = pl.items.splice(idx, 1);
-          pl.items.splice(idx - 1, 0, moved);
-          pl.updatedAt = Date.now();
-          saveStorage({ markCloudDirty: true });
-          updateCloudUI();
-          renderPlaylistViews();
-        }
+        reorderPlaylistTrack(state.activePlaylistId, idx, -1);
       } else if (action === "move-down" && playlistMode && state.activePlaylistId) {
-        const pl = state.playlists.find(p => p.id === state.activePlaylistId);
-        if (pl && idx >= 0 && idx < pl.items.length - 1) {
-          const [moved] = pl.items.splice(idx, 1);
-          pl.items.splice(idx + 1, 0, moved);
-          pl.updatedAt = Date.now();
-          saveStorage({ markCloudDirty: true });
-          updateCloudUI();
-          renderPlaylistViews();
-        }
+        reorderPlaylistTrack(state.activePlaylistId, idx, 1);
       } else if (action === "delete") {
         if (playlistMode && state.activePlaylistId) {
-          const pl = state.playlists.find(p => p.id === state.activePlaylistId);
-          if (pl && idx >= 0) {
-            pl.items.splice(idx, 1);
-            pl.updatedAt = Date.now();
-            saveStorage({ markCloudDirty: true });
-            updateCloudUI();
-            renderPlaylistViews();
-            renderSidebar();
-          }
+          toggleTrackInPlaylist(state.activePlaylistId, item);
         } else {
-          state.saved = state.saved.filter(i => i.key !== key);
+          if (state.user) {
+            const ownSaved = state.cloudSaved.find(s => s.key === key && s.userId === state.user.id);
+            if (ownSaved) toggleSaveItem(ownSaved);
+          } else {
+            state.localSaved = state.localSaved.filter(i => i.key !== key);
+          }
           state.history = state.history.filter(i => i.key !== key);
-          saveStorage({ markCloudDirty: true });
-          updateCloudUI();
+          saveLocalStorage();
+          rebuildMergedLists();
           renderNowPlayingMeta();
           renderAllLists();
         }
@@ -2023,17 +2379,15 @@
       if (!actionEl || !card) return;
       const action = actionEl.dataset.plAction;
       const id = card.dataset.playlistId;
-      const pl = state.playlists.find(p => p.id === id);
+      const pl = state.playlists.find(p => String(p.id) === String(id));
       if (!pl) return;
 
       if (action === "open") {
-        state.activePlaylistId = state.activePlaylistId === id ? null : id;
+        state.activePlaylistId = String(state.activePlaylistId) === String(id) ? null : id;
         renderPlaylistViews();
         renderSidebar();
         const detail = document.getElementById("yt-playlist-detail");
-        if (detail && !detail.hidden) {
-          detail.scrollIntoView({ behavior: "smooth", block: "nearest" });
-        }
+        if (detail && !detail.hidden) detail.scrollIntoView({ behavior: "smooth", block: "nearest" });
       } else if (action === "play-all") {
         state.activePlaylistId = id;
         playCustomPlaylist(id, 0);
@@ -2050,10 +2404,25 @@
       } else if (action === "delete") {
         if (window.confirm(`Delete playlist "${pl.name}"?`)) {
           deletePlaylist(id);
-          showToast("Playlist deleted.");
         }
       }
     });
+  }
+
+  function scheduleNoteSave(itemKey, content) {
+    if (!sbClient || !state.user) return;
+    clearTimeout(noteSyncTimer);
+    noteSyncTimer = setTimeout(async () => {
+      if (!content.trim()) {
+        await sbClient.from("video_notes").delete().eq("user_id", state.user.id).eq("item_key", itemKey);
+      } else {
+        await sbClient.from("video_notes").upsert({
+          user_id: state.user.id,
+          item_key: itemKey,
+          content
+        }, { onConflict: "user_id,item_key" });
+      }
+    }, 650);
   }
 
   function bindEvents() {
@@ -2063,7 +2432,18 @@
     const omniPaste = document.getElementById("yt-omni-paste");
     const stageForm = document.getElementById("yt-stage-form");
     const stageInput = document.getElementById("yt-stage-input");
+    const stageAddPlBtn = document.getElementById("yt-stage-add-pl");
     const resumeBtn = document.getElementById("yt-btn-resume");
+    const brandHomeLink = document.getElementById("yt-brand-home-link");
+
+    if (brandHomeLink) {
+      brandHomeLink.addEventListener("click", (e) => {
+        if (state.protectedViewOpen) {
+          e.preventDefault();
+          setProtectedView(false);
+        }
+      });
+    }
 
     if (omniInput) {
       omniInput.addEventListener("input", () => {
@@ -2117,10 +2497,7 @@
         }
         try {
           const text = (await navigator.clipboard.readText()).trim();
-          if (!text) {
-            showToast("Clipboard is empty.");
-            return;
-          }
+          if (!text) { showToast("Clipboard is empty."); return; }
           omniInput.value = text;
           if (omniClear) omniClear.hidden = false;
           if (!handleUrlInputSubmission(text)) {
@@ -2175,7 +2552,6 @@
       });
     }
 
-    const stageAddPlBtn = document.getElementById("yt-stage-add-pl");
     if (stageAddPlBtn && stageInput) {
       stageAddPlBtn.addEventListener("click", () => {
         const parsed = parseYouTubeInput(stageInput.value);
@@ -2208,10 +2584,57 @@
     if (embedBtn) {
       embedBtn.addEventListener("click", () => {
         state.embedMode = state.embedMode === "standard" ? "nocookie" : "standard";
-        saveStorage({ markCloudDirty: false });
+        saveLocalStorage();
         syncModeButtons();
         showToast(state.embedMode === "nocookie" ? "Switched to Privacy-Enhanced (nocookie) embed." : "Switched to Standard YouTube embed.");
         if (state.current) playItem(state.current, { autoplay: true, recordHistory: false });
+      });
+    }
+
+    // Protected Route Controls
+    const protectedBtn = document.getElementById("yt-btn-protected-view");
+    const gateSignInBtn = document.getElementById("yt-gate-signin-btn");
+    const gateBackBtn = document.getElementById("yt-gate-back-btn");
+    const closeProtectedBtn = document.getElementById("yt-btn-close-protected");
+    const newPlProtectedBtn = document.getElementById("yt-btn-new-playlist-protected");
+    const importLocalBtn = document.getElementById("yt-btn-import-local");
+    const signOutProtectedBtn = document.getElementById("yt-btn-signout-protected");
+    const protectedList = document.getElementById("yt-protected-playlists-list");
+
+    if (protectedBtn) protectedBtn.addEventListener("click", () => setProtectedView(!state.protectedViewOpen));
+    if (gateSignInBtn) gateSignInBtn.addEventListener("click", () => openAuthDialog("signin"));
+    if (gateBackBtn) gateBackBtn.addEventListener("click", () => setProtectedView(false));
+    if (closeProtectedBtn) closeProtectedBtn.addEventListener("click", () => setProtectedView(false));
+    if (newPlProtectedBtn) newPlProtectedBtn.addEventListener("click", () => openPlaylistModal(null));
+    if (importLocalBtn) importLocalBtn.addEventListener("click", importLocalItemsToSupabase);
+    if (signOutProtectedBtn) {
+      signOutProtectedBtn.addEventListener("click", async () => {
+        if (sbClient) await sbClient.auth.signOut();
+      });
+    }
+
+    if (protectedList) {
+      protectedList.addEventListener("click", (e) => {
+        const btn = e.target.closest("[data-p-action]");
+        const row = e.target.closest("[data-protected-pl-id]");
+        if (!btn || !row) return;
+        const action = btn.dataset.pAction;
+        const plId = row.dataset.protectedPlId;
+        const pl = state.playlists.find(p => String(p.id) === String(plId));
+        if (!pl) return;
+
+        if (action === "play") {
+          setProtectedView(false);
+          state.activePlaylistId = pl.id;
+          playCustomPlaylist(pl.id, 0);
+        } else if (action === "toggle-public") {
+          updatePlaylistInfo(pl.id, pl.name, pl.description, !pl.isPublic);
+          showToast(pl.isPublic ? "Playlist is now Private." : "Playlist is now Public!");
+        } else if (action === "edit") {
+          openPlaylistModal(pl.id);
+        } else if (action === "delete") {
+          if (window.confirm(`Delete playlist "${pl.name}"?`)) deletePlaylist(pl.id);
+        }
       });
     }
 
@@ -2236,7 +2659,7 @@
     if (autoBtn) {
       autoBtn.addEventListener("click", () => {
         state.autoNext = !state.autoNext;
-        saveStorage({ markCloudDirty: false });
+        saveLocalStorage();
         syncModeButtons();
       });
     }
@@ -2244,7 +2667,7 @@
     if (loopBtn) {
       loopBtn.addEventListener("click", () => {
         state.loop = !state.loop;
-        saveStorage({ markCloudDirty: false });
+        saveLocalStorage();
         syncModeButtons();
       });
     }
@@ -2253,7 +2676,7 @@
       speedSelect.addEventListener("change", () => {
         const rate = Number(speedSelect.value) || 1;
         state.playbackRate = rate;
-        saveStorage({ markCloudDirty: false });
+        saveLocalStorage();
         applyPlaybackRate(state.ytPlayer);
         showToast(`Playback speed: ${rate}x`);
       });
@@ -2262,7 +2685,7 @@
     if (theaterBtn) {
       theaterBtn.addEventListener("click", () => {
         state.theater = !state.theater;
-        saveStorage({ markCloudDirty: false });
+        saveLocalStorage();
         syncModeButtons();
       });
     }
@@ -2270,31 +2693,34 @@
     if (fullscreenBtn) fullscreenBtn.addEventListener("click", toggleFullscreenPlayer);
     if (saveBtn) saveBtn.addEventListener("click", () => toggleSaveItem(state.current));
     if (addToPlBtn) addToPlBtn.addEventListener("click", () => openSaveToPlaylistModal(state.current));
+    if (enqueueBtn) enqueueBtn.addEventListener("click", () => enqueueItem(state.current));
 
     const quickPlChips = document.getElementById("yt-quick-pl-chips");
     const quickPlInlineForm = document.getElementById("yt-quick-pl-inline-form");
     const quickPlInlineInput = document.getElementById("yt-quick-pl-inline-input");
 
     if (quickPlChips) {
-      quickPlChips.addEventListener("click", (e) => {
+      quickPlChips.addEventListener("click", async (e) => {
         const pill = e.target.closest("[data-quick-pl-id]");
         if (!pill || !state.current) return;
         const plId = pill.dataset.quickPlId;
-        const pl = state.playlists.find(p => p.id === plId);
+        const pl = state.playlists.find(p => String(p.id) === String(plId));
         if (!pl) return;
-        const added = toggleTrackInPlaylist(plId, state.current);
-        renderQuickPlaylistBar();
-        showToast(added ? `Added to "${pl.name}"!` : `Removed from "${pl.name}".`);
+        const added = await toggleTrackInPlaylist(plId, state.current);
+        if (added !== null) {
+          renderQuickPlaylistBar();
+          showToast(added ? `Added to "${pl.name}"!` : `Removed from "${pl.name}".`);
+        }
       });
     }
 
     if (quickPlInlineForm && quickPlInlineInput) {
-      quickPlInlineForm.addEventListener("submit", (e) => {
+      quickPlInlineForm.addEventListener("submit", async (e) => {
         e.preventDefault();
         if (!state.current) return;
         const name = quickPlInlineInput.value.trim();
         if (!name) return;
-        const created = createPlaylist(name, "", state.current);
+        const created = await createPlaylist(name, "", state.current, true);
         quickPlInlineInput.value = "";
         if (created) {
           renderQuickPlaylistBar();
@@ -2302,23 +2728,30 @@
         }
       });
     }
-    if (enqueueBtn) enqueueBtn.addEventListener("click", () => enqueueItem(state.current));
 
     if (renameBtn) {
-      renameBtn.addEventListener("click", () => {
+      renameBtn.addEventListener("click", async () => {
         if (!state.current) return;
         const nextTitle = window.prompt("Enter custom title for this item:", state.current.title);
         if (nextTitle && nextTitle.trim()) {
           const clean = nextTitle.trim().slice(0, 160);
           state.current.title = clean;
-          [state.saved, state.queue, state.history].forEach(arr => {
+          [state.saved, state.localSaved, state.cloudSaved, state.queue, state.history].forEach(arr => {
             arr.forEach(i => { if (i.key === state.current.key) i.title = clean; });
           });
           state.playlists.forEach(pl => {
             pl.items.forEach(i => { if (i.key === state.current.key) i.title = clean; });
           });
-          saveStorage({ markCloudDirty: true });
-          updateCloudUI();
+          saveLocalStorage();
+
+          if (sbClient && state.user) {
+            const ownPlIds = state.cloudPlaylists.filter(p => p.userId === state.user.id).map(p => p.dbId);
+            if (ownPlIds.length) {
+              await sbClient.from("playlist_items").update({ title: clean }).eq("item_key", state.current.key).in("playlist_id", ownPlIds);
+            }
+            await sbClient.from("saved_videos").update({ title: clean }).eq("item_key", state.current.key).eq("user_id", state.user.id);
+          }
+
           renderNowPlayingMeta();
           renderAllLists();
           showToast("Title updated.");
@@ -2369,7 +2802,8 @@
         const val = notesInput.value.slice(0, 12000);
         if (val.trim()) state.notes[state.current.key] = val;
         else delete state.notes[state.current.key];
-        saveStorage({ markCloudDirty: state.cloud.syncNotes });
+        saveLocalStorage();
+        scheduleNoteSave(state.current.key, val);
         renderNotesSection();
       });
     }
@@ -2388,7 +2822,8 @@
         const prefix = notesInput.value && !notesInput.value.endsWith("\n") ? "\n" : "";
         notesInput.value = `${notesInput.value}${prefix}${stamp}`;
         state.notes[state.current.key] = notesInput.value;
-        saveStorage({ markCloudDirty: state.cloud.syncNotes });
+        saveLocalStorage();
+        scheduleNoteSave(state.current.key, notesInput.value);
         renderNotesSection();
         notesInput.focus();
       });
@@ -2422,7 +2857,7 @@
 
     if (newPlMainBtn) newPlMainBtn.addEventListener("click", () => openPlaylistModal(null));
     if (newPlSideBtn) newPlSideBtn.addEventListener("click", () => openPlaylistModal(null));
-    if (refreshCloudBtn) refreshCloudBtn.addEventListener("click", () => pullFromCloud({ force: true, replace: !state.localDirty }));
+    if (refreshCloudBtn) refreshCloudBtn.addEventListener("click", () => loadCloudData({ silent: false }));
 
     if (detailPlayAll) {
       detailPlayAll.addEventListener("click", () => {
@@ -2439,7 +2874,7 @@
     }
     if (detailShare) {
       detailShare.addEventListener("click", () => {
-        const pl = state.playlists.find(p => p.id === state.activePlaylistId);
+        const pl = state.playlists.find(p => String(p.id) === String(state.activePlaylistId));
         if (!pl) return;
         const shareUrl = getPlaylistShareUrl(pl);
         if (navigator.clipboard) {
@@ -2458,10 +2893,9 @@
     }
     if (detailDelete) {
       detailDelete.addEventListener("click", () => {
-        const pl = state.playlists.find(p => p.id === state.activePlaylistId);
+        const pl = state.playlists.find(p => String(p.id) === String(state.activePlaylistId));
         if (pl && window.confirm(`Delete playlist "${pl.name}"?`)) {
           deletePlaylist(pl.id);
-          showToast("Playlist deleted.");
         }
       });
     }
@@ -2497,7 +2931,7 @@
           const j = Math.floor(Math.random() * (i + 1));
           [state.queue[i], state.queue[j]] = [state.queue[j], state.queue[i]];
         }
-        saveStorage({ markCloudDirty: false });
+        saveLocalStorage();
         renderNowPlayingMeta();
         renderSidebar();
         showToast("Up Next Queue shuffled.");
@@ -2509,9 +2943,11 @@
       clearSideBtn.addEventListener("click", () => {
         const label = state.activeSideTab === "queue" ? "Up Next Queue" : state.activeSideTab === "saved" ? "Saved Library" : "Watch History";
         if (!window.confirm(`Clear all items in ${label}?`)) return;
-        state[state.activeSideTab] = [];
-        saveStorage({ markCloudDirty: state.activeSideTab === "saved" });
-        updateCloudUI();
+        if (state.activeSideTab === "queue") state.queue = [];
+        else if (state.activeSideTab === "history") state.history = [];
+        else if (state.activeSideTab === "saved" && !state.user) state.localSaved = [];
+        saveLocalStorage();
+        rebuildMergedLists();
         renderNowPlayingMeta();
         renderAllLists();
       });
@@ -2538,19 +2974,21 @@
         } else if (action === "move-up" && idx > 0) {
           const [moved] = state.queue.splice(idx, 1);
           state.queue.splice(idx - 1, 0, moved);
-          saveStorage({ markCloudDirty: false });
+          saveLocalStorage();
           renderNowPlayingMeta();
           renderSidebar();
         } else if (action === "move-down" && idx >= 0 && idx < state.queue.length - 1) {
           const [moved] = state.queue.splice(idx, 1);
           state.queue.splice(idx + 1, 0, moved);
-          saveStorage({ markCloudDirty: false });
+          saveLocalStorage();
           renderNowPlayingMeta();
           renderSidebar();
         } else if (action === "remove") {
-          state[state.activeSideTab] = state[state.activeSideTab].filter((_, i) => i !== idx);
-          saveStorage({ markCloudDirty: state.activeSideTab === "saved" });
-          updateCloudUI();
+          if (state.activeSideTab === "queue") state.queue.splice(idx, 1);
+          else if (state.activeSideTab === "history") state.history.splice(idx, 1);
+          else if (state.activeSideTab === "saved" && item) toggleSaveItem(item);
+          saveLocalStorage();
+          rebuildMergedLists();
           renderNowPlayingMeta();
           renderAllLists();
         }
@@ -2585,9 +3023,7 @@
     const addPlaylistWrap = document.getElementById("yt-add-playlist-select-wrap");
     const addPlaylistSelect = document.getElementById("yt-add-playlist-select");
 
-    const closeAddDialog = () => {
-      if (addDialog && addDialog.open) addDialog.close();
-    };
+    const closeAddDialog = () => { if (addDialog && addDialog.open) addDialog.close(); };
 
     if (addForm && addPlaylistWrap) {
       addForm.addEventListener("change", (e) => {
@@ -2610,12 +3046,10 @@
     }
     if (addCloseBtn) addCloseBtn.addEventListener("click", closeAddDialog);
     if (addCancelBtn) addCancelBtn.addEventListener("click", closeAddDialog);
-    if (addDialog) {
-      addDialog.addEventListener("click", (e) => { if (e.target === addDialog) closeAddDialog(); });
-    }
+    if (addDialog) addDialog.addEventListener("click", (e) => { if (e.target === addDialog) closeAddDialog(); });
 
     if (addForm) {
-      addForm.addEventListener("submit", (e) => {
+      addForm.addEventListener("submit", async (e) => {
         e.preventDefault();
         const lines = (addUrlInput ? addUrlInput.value : "")
           .split(/\r?\n/)
@@ -2629,9 +3063,7 @@
         }
 
         const customTitle = addTitleInput ? addTitleInput.value.trim() : "";
-        if (customTitle && parsedItems.length === 1) {
-          parsedItems[0].title = customTitle.slice(0, 160);
-        }
+        if (customTitle && parsedItems.length === 1) parsedItems[0].title = customTitle.slice(0, 160);
 
         const dest = (addForm.querySelector('input[name="yt-add-dest"]:checked') || {}).value || "play";
         closeAddDialog();
@@ -2641,38 +3073,28 @@
           parsedItems.forEach(item => { if (enqueueItem(item, true)) added++; });
           showToast(`Added ${added} item(s) to Up Next Queue.`);
         } else if (dest === "saved") {
-          let added = 0;
-          parsedItems.forEach(item => {
-            if (!state.saved.some(s => s.key === item.key)) {
-              state.saved.unshift(item);
-              added++;
-            }
-          });
-          saveStorage({ markCloudDirty: true });
-          updateCloudUI();
-          renderAllLists();
-          showToast(`Saved ${added} item(s) to Library.`);
+          for (const item of parsedItems) {
+            await toggleSaveItem(item);
+          }
         } else if (dest === "playlist") {
           let targetPl = addPlaylistSelect && addPlaylistSelect.value
-            ? state.playlists.find(p => p.id === addPlaylistSelect.value)
+            ? state.playlists.find(p => String(p.id) === String(addPlaylistSelect.value))
             : null;
           if (!targetPl) {
-            targetPl = createPlaylist("My Playlist");
+            targetPl = await createPlaylist("My Playlist");
           }
-          let added = 0;
-          parsedItems.forEach(item => {
-            if (!targetPl.items.some(i => i.key === item.key)) {
-              targetPl.items.push(item);
-              added++;
+          if (targetPl) {
+            let added = 0;
+            for (const item of parsedItems) {
+              if (!targetPl.items.some(i => i.key === item.key)) {
+                const res = await toggleTrackInPlaylist(targetPl.id, item);
+                if (res === true) added++;
+              }
             }
-          });
-          targetPl.updatedAt = Date.now();
-          state.activePlaylistId = targetPl.id;
-          saveStorage({ markCloudDirty: true });
-          updateCloudUI();
-          renderPlaylistViews();
-          renderAllLists();
-          showToast(`Added ${added} track(s) to "${targetPl.name}".`);
+            state.activePlaylistId = targetPl.id;
+            renderPlaylistViews();
+            showToast(`Added ${added} track(s) to "${targetPl.name}".`);
+          }
         } else {
           playItem(parsedItems[0], { autoplay: true });
           if (parsedItems.length > 1) {
@@ -2690,24 +3112,26 @@
     const plForm = document.getElementById("yt-playlist-form");
     const plNameInput = document.getElementById("yt-playlist-name");
     const plDescInput = document.getElementById("yt-playlist-desc");
+    const plPubInput = document.getElementById("yt-playlist-public");
 
     if (plClose && plDialog) plClose.addEventListener("click", () => plDialog.close());
     if (plCancel && plDialog) plCancel.addEventListener("click", () => plDialog.close());
-    if (plDialog) {
-      plDialog.addEventListener("click", (e) => { if (e.target === plDialog) plDialog.close(); });
-    }
+    if (plDialog) plDialog.addEventListener("click", (e) => { if (e.target === plDialog) plDialog.close(); });
     if (plForm) {
-      plForm.addEventListener("submit", (e) => {
+      plForm.addEventListener("submit", async (e) => {
         e.preventDefault();
         const name = plNameInput ? plNameInput.value.trim() : "";
         const desc = plDescInput ? plDescInput.value.trim() : "";
+        const isPub = plPubInput ? plPubInput.checked : true;
         if (!name) return;
         if (state.editingPlaylistId) {
-          updatePlaylistInfo(state.editingPlaylistId, name, desc);
-          showToast("Playlist updated!");
+          const ok = await updatePlaylistInfo(state.editingPlaylistId, name, desc, isPub);
+          if (ok) showToast("Playlist updated!");
         } else {
-          const created = createPlaylist(name, desc);
-          if (created) showToast(`Playlist "${created.name}" created!`);
+          const created = await createPlaylist(name, desc, null, isPub);
+          if (created) {
+            showToast(created.source === "cloud" ? `Playlist "${created.name}" created in Supabase!` : `Playlist "${created.name}" created locally!`);
+          }
         }
         if (plDialog && plDialog.open) plDialog.close();
       });
@@ -2723,26 +3147,24 @@
 
     if (savePlClose && savePlDialog) savePlClose.addEventListener("click", () => savePlDialog.close());
     if (savePlDone && savePlDialog) savePlDone.addEventListener("click", () => savePlDialog.close());
-    if (savePlDialog) {
-      savePlDialog.addEventListener("click", (e) => { if (e.target === savePlDialog) savePlDialog.close(); });
-    }
+    if (savePlDialog) savePlDialog.addEventListener("click", (e) => { if (e.target === savePlDialog) savePlDialog.close(); });
     if (savePlList) {
-      savePlList.addEventListener("change", (e) => {
+      savePlList.addEventListener("change", async (e) => {
         const cb = e.target;
         if (!cb || cb.tagName !== "INPUT" || !state.saveToPlItem) return;
         const plId = cb.dataset.playlistId;
         if (plId) {
-          toggleTrackInPlaylist(plId, state.saveToPlItem);
+          await toggleTrackInPlaylist(plId, state.saveToPlItem);
           renderSaveToPlaylistModal();
         }
       });
     }
     if (quickCreateForm && quickPlName) {
-      quickCreateForm.addEventListener("submit", (e) => {
+      quickCreateForm.addEventListener("submit", async (e) => {
         e.preventDefault();
         const name = quickPlName.value.trim();
         if (!name) return;
-        const created = createPlaylist(name, "", state.saveToPlItem);
+        const created = await createPlaylist(name, "", state.saveToPlItem, true);
         quickPlName.value = "";
         if (created) {
           renderSaveToPlaylistModal();
@@ -2751,98 +3173,121 @@
       });
     }
 
-    // Cloud Sync Modal
-    const cloudDialog = document.getElementById("yt-cloud-dialog");
-    const cloudBtn = document.getElementById("yt-btn-cloud");
-    const cloudClose = document.getElementById("yt-cloud-close");
-    const cloudCancel = document.getElementById("yt-cloud-cancel");
-    const cloudForm = document.getElementById("yt-cloud-form");
-    const cloudUserInput = document.getElementById("yt-cloud-username");
-    const cloudGistInput = document.getElementById("yt-cloud-gist-id");
-    const cloudTokenInput = document.getElementById("yt-cloud-token");
-    const cloudAutoInput = document.getElementById("yt-cloud-autosync");
-    const cloudSyncNotesInput = document.getElementById("yt-cloud-sync-notes");
-    const cloudPullBtn = document.getElementById("yt-btn-cloud-pull");
-    const cloudPushBtn = document.getElementById("yt-btn-cloud-push");
-    const cloudCopyLinkBtn = document.getElementById("yt-btn-cloud-copy-link");
-    const cloudClearTokenBtn = document.getElementById("yt-btn-cloud-clear-token");
+    // Supabase Auth Modal
+    const authDialog = document.getElementById("yt-auth-dialog");
+    const authBtn = document.getElementById("yt-btn-auth");
+    const authClose = document.getElementById("yt-auth-close");
+    const authCancel = document.getElementById("yt-auth-cancel");
+    const authForm = document.getElementById("yt-auth-form");
+    const authEmail = document.getElementById("yt-auth-email");
+    const authPassword = document.getElementById("yt-auth-password");
+    const authOtp = document.getElementById("yt-auth-otp");
+    const authVerifyOtpBtn = document.getElementById("yt-auth-verify-otp-btn");
+    const authOpenLib = document.getElementById("yt-auth-open-library");
+    const authImportLocal = document.getElementById("yt-auth-import-local");
+    const authSignOut = document.getElementById("yt-auth-signout");
 
-    const saveCloudFormFields = () => {
-      if (cloudUserInput) {
-        state.cloud.username = cloudUserInput.value.trim().replace(/^@/, "") || DEFAULT_CLOUD_USERNAME;
-      }
-      if (cloudGistInput) {
-        const rawGist = cloudGistInput.value.trim();
-        const gistMatch = rawGist.match(/([a-f0-9]{16,40})/i);
-        state.cloud.gistId = gistMatch ? gistMatch[1] : "";
-      }
-      if (cloudTokenInput) {
-        setCloudToken(cloudTokenInput.value);
-      }
-      if (cloudAutoInput) state.cloud.autoSync = cloudAutoInput.checked;
-      if (cloudSyncNotesInput) state.cloud.syncNotes = cloudSyncNotesInput.checked;
-      saveCloudConfig();
-      updateCloudUI();
-    };
+    if (authBtn) authBtn.addEventListener("click", () => openAuthDialog("signin"));
+    if (authClose && authDialog) authClose.addEventListener("click", () => authDialog.close());
+    if (authCancel && authDialog) authDialog.addEventListener("click", () => authDialog.close());
+    if (authDialog) authDialog.addEventListener("click", (e) => { if (e.target === authDialog) authDialog.close(); });
 
-    if (cloudBtn && cloudDialog) {
-      cloudBtn.addEventListener("click", () => {
-        if (cloudUserInput) cloudUserInput.value = state.cloud.username;
-        if (cloudGistInput) cloudGistInput.value = state.cloud.gistId;
-        if (cloudTokenInput) cloudTokenInput.value = getCloudToken();
-        if (cloudAutoInput) cloudAutoInput.checked = state.cloud.autoSync;
-        if (cloudSyncNotesInput) cloudSyncNotesInput.checked = state.cloud.syncNotes;
-        updateCloudUI();
-        cloudDialog.showModal();
-      });
-    }
-    if (cloudClose && cloudDialog) cloudClose.addEventListener("click", () => cloudDialog.close());
-    if (cloudCancel && cloudDialog) cloudCancel.addEventListener("click", () => cloudDialog.close());
-    if (cloudDialog) {
-      cloudDialog.addEventListener("click", (e) => { if (e.target === cloudDialog) cloudDialog.close(); });
-    }
-    if (cloudForm) {
-      cloudForm.addEventListener("submit", (e) => {
+    document.querySelectorAll(".yt-auth-tab").forEach(tab => {
+      tab.addEventListener("click", () => setAuthMode(tab.dataset.authMode || "signin"));
+    });
+
+    if (authForm) {
+      authForm.addEventListener("submit", async (e) => {
         e.preventDefault();
-        saveCloudFormFields();
-        if (cloudDialog && cloudDialog.open) cloudDialog.close();
-        showToast("Cloud sync configuration saved.");
-      });
-    }
-    if (cloudPullBtn) {
-      cloudPullBtn.addEventListener("click", async () => {
-        saveCloudFormFields();
-        await pullFromCloud({ force: true, replace: !state.localDirty });
-      });
-    }
-    if (cloudPushBtn) {
-      cloudPushBtn.addEventListener("click", async () => {
-        saveCloudFormFields();
-        await pushToCloud({ silent: false });
-        if (cloudGistInput && state.cloud.gistId) cloudGistInput.value = state.cloud.gistId;
-      });
-    }
-    if (cloudCopyLinkBtn) {
-      cloudCopyLinkBtn.addEventListener("click", () => {
-        saveCloudFormFields();
-        const link = state.cloud.gistId
-          ? `${getBaseHubUrl()}?gist=${encodeURIComponent(state.cloud.gistId)}`
-          : getBaseHubUrl();
-        if (navigator.clipboard) {
-          navigator.clipboard.writeText(link).then(() => {
-            showToast("Copied cross-device link!");
-          }).catch(() => showToast(link));
-        } else {
-          showToast(link);
+        if (!sbClient) {
+          setAuthMessage("Supabase client could not load. Check your network connection.", "error");
+          return;
         }
+        const email = authEmail ? authEmail.value.trim() : "";
+        const password = authPassword ? authPassword.value : "";
+        if (!email) return;
+
+        setAuthMessage("Working...", "");
+
+        if (state.authMode === "otp") {
+          const { error } = await sbClient.auth.signInWithOtp({
+            email,
+            options: { emailRedirectTo: getBaseHubUrl() }
+          });
+          if (error) {
+            setAuthMessage(error.message, "error");
+            return;
+          }
+          setAuthMessage("Check your email for a login link or 6-digit code.", "ok");
+          return;
+        }
+
+        if (state.authMode === "signup") {
+          const { data, error } = await sbClient.auth.signUp({
+            email,
+            password,
+            options: { emailRedirectTo: getBaseHubUrl() }
+          });
+          if (error) {
+            setAuthMessage(error.message, "error");
+            return;
+          }
+          if (data.session) {
+            setAuthMessage("Account created and signed in!", "ok");
+            if (authDialog && authDialog.open) authDialog.close();
+          } else {
+            setAuthMessage("Account created! Please check your email inbox to confirm before signing in.", "ok");
+          }
+          return;
+        }
+
+        const { error } = await sbClient.auth.signInWithPassword({ email, password });
+        if (error) {
+          setAuthMessage(error.message, "error");
+          return;
+        }
+        setAuthMessage("Signed in!", "ok");
+        if (authDialog && authDialog.open) authDialog.close();
       });
     }
-    if (cloudClearTokenBtn) {
-      cloudClearTokenBtn.addEventListener("click", () => {
-        setCloudToken("");
-        if (cloudTokenInput) cloudTokenInput.value = "";
-        updateCloudUI();
-        showToast("Removed GitHub token from this browser.");
+
+    if (authVerifyOtpBtn) {
+      authVerifyOtpBtn.addEventListener("click", async () => {
+        if (!sbClient) return;
+        const email = authEmail ? authEmail.value.trim() : "";
+        const token = authOtp ? authOtp.value.trim() : "";
+        if (!email || !token) {
+          setAuthMessage("Enter your email and the 6-digit code from your inbox.", "error");
+          return;
+        }
+        const { error } = await sbClient.auth.verifyOtp({ email, token, type: "email" });
+        if (error) {
+          setAuthMessage(error.message, "error");
+          return;
+        }
+        if (authDialog && authDialog.open) authDialog.close();
+      });
+    }
+
+    if (authOpenLib) {
+      authOpenLib.addEventListener("click", () => {
+        if (authDialog && authDialog.open) authDialog.close();
+        setProtectedView(true);
+      });
+    }
+
+    if (authImportLocal) {
+      authImportLocal.addEventListener("click", async () => {
+        await importLocalItemsToSupabase();
+        updateAuthDialogView();
+      });
+    }
+
+    if (authSignOut) {
+      authSignOut.addEventListener("click", async () => {
+        if (sbClient) await sbClient.auth.signOut();
+        if (authDialog && authDialog.open) authDialog.close();
+        showToast("Signed out.");
       });
     }
 
@@ -2865,9 +3310,7 @@
     if (settingsBtn) settingsBtn.addEventListener("click", openSettings);
     if (inlineSettingsBtn) inlineSettingsBtn.addEventListener("click", openSettings);
     if (settingsClose && settingsDialog) settingsClose.addEventListener("click", () => settingsDialog.close());
-    if (settingsDialog) {
-      settingsDialog.addEventListener("click", (e) => { if (e.target === settingsDialog) settingsDialog.close(); });
-    }
+    if (settingsDialog) settingsDialog.addEventListener("click", (e) => { if (e.target === settingsDialog) settingsDialog.close(); });
     if (settingsForm) {
       settingsForm.addEventListener("submit", (e) => {
         e.preventDefault();
@@ -2895,9 +3338,7 @@
     const shortcutsClose = document.getElementById("yt-shortcuts-close");
     if (shortcutsBtn && shortcutsDialog) shortcutsBtn.addEventListener("click", () => shortcutsDialog.showModal());
     if (shortcutsClose && shortcutsDialog) shortcutsClose.addEventListener("click", () => shortcutsDialog.close());
-    if (shortcutsDialog) {
-      shortcutsDialog.addEventListener("click", (e) => { if (e.target === shortcutsDialog) shortcutsDialog.close(); });
-    }
+    if (shortcutsDialog) shortcutsDialog.addEventListener("click", (e) => { if (e.target === shortcutsDialog) shortcutsDialog.close(); });
 
     // Export / Import JSON Backup
     const exportBtn = document.getElementById("yt-btn-export");
@@ -2933,14 +3374,14 @@
           const text = await file.text();
           const parsed = JSON.parse(text);
           if (Array.isArray(parsed.playlists)) {
-            const incomingPl = parsed.playlists.map(sanitizePlaylist).filter(Boolean);
-            const seenPl = new Set(state.playlists.map(p => p.id));
-            incomingPl.forEach(p => { if (!seenPl.has(p.id)) state.playlists.push(p); });
+            const incomingPl = parsed.playlists.map(sanitizeLocalPlaylist).filter(Boolean);
+            const seenPl = new Set(state.localPlaylists.map(p => p.name.toLowerCase()));
+            incomingPl.forEach(p => { if (!seenPl.has(p.name.toLowerCase())) state.localPlaylists.push(p); });
           }
           if (Array.isArray(parsed.saved)) {
-            const incoming = parsed.saved.map(sanitizeStoredItem).filter(Boolean);
-            const seen = new Set(state.saved.map(s => s.key));
-            incoming.forEach(i => { if (!seen.has(i.key)) state.saved.push(i); });
+            const incoming = parsed.saved.map(s => sanitizeStoredItem({ ...s, source: "local" })).filter(Boolean);
+            const seen = new Set(state.localSaved.map(s => s.key));
+            incoming.forEach(i => { if (!seen.has(i.key)) state.localSaved.push(i); });
           }
           if (Array.isArray(parsed.queue)) {
             const incomingQ = parsed.queue.map(sanitizeStoredItem).filter(Boolean);
@@ -2954,12 +3395,16 @@
               }
             });
           }
-          saveStorage({ markCloudDirty: true });
-          updateCloudUI();
-          renderNowPlayingMeta();
-          renderNotesSection();
-          renderAllLists();
-          showToast("Library, playlists & notes imported successfully!");
+          saveLocalStorage();
+          if (state.user) {
+            await importLocalItemsToSupabase();
+          } else {
+            rebuildMergedLists();
+            renderNowPlayingMeta();
+            renderNotesSection();
+            renderAllLists();
+            showToast("Imported locally! Sign In to sync to Supabase.");
+          }
         } catch (err) {
           showToast("Could not import JSON file.");
         } finally {
@@ -2983,10 +3428,7 @@
       const key = e.key;
       if (key === "/") {
         e.preventDefault();
-        if (omniInput) {
-          omniInput.focus();
-          omniInput.select();
-        }
+        if (omniInput) { omniInput.focus(); omniInput.select(); }
         return;
       }
       if (key === "?") {
@@ -2994,13 +3436,12 @@
         if (shortcutsDialog) shortcutsDialog.showModal();
         return;
       }
-
-      if (!state.current) return;
+      if (!state.current || state.protectedViewOpen) return;
 
       if (key === "t" || key === "T") {
         e.preventDefault();
         state.theater = !state.theater;
-        saveStorage({ markCloudDirty: false });
+        saveLocalStorage();
         syncModeButtons();
       } else if (key === "f" || key === "F") {
         e.preventDefault();
@@ -3021,57 +3462,32 @@
       } else if (key === "m" || key === "M") {
         if (state.ytPlayer && typeof state.ytPlayer.isMuted === "function") {
           e.preventDefault();
-          if (state.ytPlayer.isMuted()) {
-            state.ytPlayer.unMute();
-            showToast("Unmuted");
-          } else {
-            state.ytPlayer.mute();
-            showToast("Muted");
-          }
+          if (state.ytPlayer.isMuted()) { state.ytPlayer.unMute(); showToast("Unmuted"); }
+          else { state.ytPlayer.mute(); showToast("Muted"); }
         }
       } else if (key === "j" || key === "J" || key === "ArrowLeft") {
         if (state.ytPlayer && typeof state.ytPlayer.getCurrentTime === "function") {
           e.preventDefault();
-          const delta = (key === "ArrowLeft") ? 5 : 10;
-          seekToSeconds(state.ytPlayer.getCurrentTime() - delta);
+          seekToSeconds(state.ytPlayer.getCurrentTime() - (key === "ArrowLeft" ? 5 : 10));
         }
       } else if (key === "l" || key === "L" || key === "ArrowRight") {
         if (state.ytPlayer && typeof state.ytPlayer.getCurrentTime === "function") {
           e.preventDefault();
-          const delta = (key === "ArrowRight") ? 5 : 10;
-          seekToSeconds(state.ytPlayer.getCurrentTime() + delta);
+          seekToSeconds(state.ytPlayer.getCurrentTime() + (key === "ArrowRight" ? 5 : 10));
         }
-      }
-    });
-
-    // Auto-retry pending sync on reconnect and softly refresh when returning to tab
-    window.addEventListener("online", () => {
-      if (state.localDirty && state.cloud.autoSync && getCloudToken()) {
-        pushToCloud({ silent: true });
-      }
-    });
-
-    document.addEventListener("visibilitychange", () => {
-      if (document.visibilityState === "visible" && !state.localDirty) {
-        pullFromCloud({ force: false, silent: true, replace: false });
       }
     });
   }
 
-  async function initFromQueryParams() {
+  async function initFromQueryParamsAndAuth() {
     const params = new URLSearchParams(window.location.search);
     const v = params.get("v") || "";
     const list = params.get("list") || "";
     const t = params.get("t") || params.get("start") || "";
     const q = params.get("q") || "";
-    const gistParam = params.get("gist") || "";
+    const viewParam = params.get("view") || "";
     const plParam = params.get("pl") || "";
     const pldataParam = params.get("pldata") || "";
-
-    if (gistParam && GIST_ID_RE.test(gistParam.trim())) {
-      state.cloud.gistId = gistParam.trim();
-      saveCloudConfig();
-    }
 
     if (q) {
       const omniInput = document.getElementById("yt-omni-input");
@@ -3085,21 +3501,21 @@
     if (pldataParam) {
       try {
         const decoded = decodeBase64Url(pldataParam);
-        const imported = sanitizePlaylist({
+        const imported = sanitizeLocalPlaylist({
           id: `shared-${Date.now().toString(36)}`,
           name: decoded.name || "Shared Playlist",
           description: decoded.description || "Shared via link",
           items: decoded.items || []
         });
         if (imported) {
-          const existing = state.playlists.find(p => p.name === imported.name && p.items.length === imported.items.length);
-          if (existing) {
-            state.activePlaylistId = existing.id;
-          } else {
-            state.playlists.unshift(imported);
+          const existing = state.localPlaylists.find(p => p.name === imported.name && p.items.length === imported.items.length);
+          if (existing) state.activePlaylistId = existing.id;
+          else {
+            state.localPlaylists.unshift(imported);
             state.activePlaylistId = imported.id;
-            saveStorage({ markCloudDirty: false });
+            saveLocalStorage();
           }
+          rebuildMergedLists();
         }
       } catch (e) {
         console.warn("Could not decode shared playlist parameter:", e);
@@ -3116,26 +3532,51 @@
       });
       playItem(item, { autoplay: false, updateUrl: false });
     } else if (PLAYLIST_ID_RE.test(list)) {
-      const item = buildItem({
-        kind: "playlist",
-        listId: list,
-        startSeconds
-      });
+      const item = buildItem({ kind: "playlist", listId: list, startSeconds });
       playItem(item, { autoplay: false, updateUrl: false });
     }
 
-    // Automatically pull public Gist playlists & library on load
-    await pullFromCloud({ force: Boolean(gistParam), silent: true, replace: false });
+    if (sbClient) {
+      try {
+        const { data } = await sbClient.auth.getUser();
+        state.user = (data && data.user) ? data.user : null;
+      } catch (e) {
+        state.user = null;
+      }
 
-    if (plParam && state.playlists.some(p => p.id === plParam)) {
+      sbClient.auth.onAuthStateChange((_event, session) => {
+        setTimeout(() => {
+          const nextUser = session && session.user ? session.user : null;
+          const prevId = state.user ? state.user.id : null;
+          const nextId = nextUser ? nextUser.id : null;
+          state.user = nextUser;
+          updateAuthAndCloudUI();
+          if (prevId !== nextId) {
+            loadCloudData({ silent: true });
+          } else if (state.protectedViewOpen) {
+            renderProtectedView();
+          }
+        }, 0);
+      });
+
+      await loadCloudData({ silent: true });
+    } else {
+      updateAuthAndCloudUI();
+    }
+
+    if (viewParam === "library" || window.location.hash === "#library") {
+      await setProtectedView(true, { updateHistory: false });
+    }
+
+    if (plParam && state.playlists.some(p => String(p.id) === String(plParam))) {
       state.activePlaylistId = plParam;
       renderPlaylistViews();
       renderSidebar();
       if (!VIDEO_ID_RE.test(v) && !PLAYLIST_ID_RE.test(list)) {
-        const targetPl = state.playlists.find(p => p.id === plParam);
+        const targetPl = state.playlists.find(p => String(p.id) === String(plParam));
         if (targetPl && targetPl.items.length) {
           state.queue = targetPl.items.map(i => ({ ...i }));
-          saveStorage({ markCloudDirty: false });
+          saveLocalStorage();
           playItem(state.queue[0], { autoplay: false, updateUrl: false });
         }
       }
@@ -3151,19 +3592,17 @@
     let initialTheme = "dark";
     try {
       const storedTheme = localStorage.getItem(THEME_STORAGE_KEY);
-      if (storedTheme === "light" || storedTheme === "dark") {
-        initialTheme = storedTheme;
-      }
+      if (storedTheme === "light" || storedTheme === "dark") initialTheme = storedTheme;
     } catch (e) {}
     applyTheme(initialTheme);
 
-    loadStorage();
-    loadCloudConfig();
+    loadLocalStorage();
+    initSupabaseClient();
     syncModeButtons();
-    updateCloudUI();
+    updateAuthAndCloudUI();
     bindEvents();
     renderAllLists();
-    initFromQueryParams();
+    initFromQueryParamsAndAuth();
   }
 
   document.addEventListener("DOMContentLoaded", init);

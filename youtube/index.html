@@ -4,11 +4,11 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <title>YouTube — sauravpandey.me</title>
-  <meta name="description" content="Watch YouTube videos and playlists cleanly on sauravpandey.me/youtube with custom playlists, cross-device GitHub Gist library sync, timestamped notes, and keyboard shortcuts.">
+  <meta name="description" content="Watch YouTube videos and playlists on sauravpandey.me/youtube with Supabase Auth, cross-device cloud playlists, protected library route, timestamped notes, and keyboard shortcuts.">
   <meta name="theme-color" content="#0f0f0f" id="yt-meta-theme-color">
 
   <!-- Security Hardening Headers -->
-  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://www.youtube.com https://s.ytimg.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com data:; img-src 'self' data: https://i.ytimg.com https://img.youtube.com; frame-src 'self' https://www.youtube.com https://www.youtube-nocookie.com; connect-src 'self' https://www.googleapis.com https://api.github.com https://gist.githubusercontent.com; base-uri 'self'; form-action 'self';">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://www.youtube.com https://s.ytimg.com https://cdn.jsdelivr.net; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com data:; img-src 'self' data: https://i.ytimg.com https://img.youtube.com; frame-src 'self' https://www.youtube.com https://www.youtube-nocookie.com; connect-src 'self' https://www.googleapis.com https://ralhhxesmqarfjigqcvz.supabase.co wss://ralhhxesmqarfjigqcvz.supabase.co; base-uri 'self'; form-action 'self';">
   <meta name="referrer" content="strict-origin-when-cross-origin">
   <meta http-equiv="X-Content-Type-Options" content="nosniff">
 
@@ -21,13 +21,13 @@
   <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500&family=Inter:wght@400;500;600;700&display=swap">
 
   <!-- Styles -->
-  <link rel="stylesheet" href="/youtube/youtube.css?v=20261213_v4">
+  <link rel="stylesheet" href="/youtube/youtube.css?v=20261213_v5">
 </head>
 <body>
   <!-- YouTube-Style Top Sticky Bar -->
   <header class="yt-header">
     <div class="yt-header-left">
-      <a href="/youtube/" class="yt-brand" aria-label="YouTube Hub Home">
+      <a href="/youtube/" class="yt-brand" id="yt-brand-home-link" aria-label="YouTube Hub Home">
         <span class="yt-play-badge" aria-hidden="true">
           <svg viewBox="0 0 24 24" width="18" height="18" fill="currentColor">
             <path d="M9.5 7.5v9l7-4.5-7-4.5z"/>
@@ -64,9 +64,12 @@
       <button type="button" id="yt-btn-quick-add" class="yt-icon-pill" title="Add video or playlist URL to queue or library">
         <span>+ Add</span>
       </button>
-      <button type="button" id="yt-btn-cloud" class="yt-icon-pill yt-cloud-pill" title="Cloud Sync &amp; Cross-Device Playlists (GitHub Gist)">
-        <span class="yt-cloud-dot" id="yt-cloud-dot" aria-hidden="true"></span>
-        <span id="yt-cloud-label">Cloud Sync</span>
+      <button type="button" id="yt-btn-protected-view" class="yt-icon-pill" aria-pressed="false" title="Open protected My Library &amp; Playlist Visibility view">
+        <span id="yt-protected-btn-label">&#128274; My Library</span>
+      </button>
+      <button type="button" id="yt-btn-auth" class="yt-icon-pill yt-cloud-pill" title="Sign in with Supabase Auth to sync playlists &amp; notes anywhere">
+        <span class="yt-cloud-dot" id="yt-auth-dot" aria-hidden="true"></span>
+        <span id="yt-auth-label">Sign In</span>
       </button>
       <button type="button" id="yt-btn-embed-mode" class="yt-icon-pill" title="Switch between Standard YouTube embed and Privacy-Enhanced (nocookie) embed" aria-pressed="false">
         <span id="yt-embed-mode-label">Standard</span>
@@ -74,7 +77,7 @@
       <button type="button" id="yt-btn-shortcuts" class="yt-icon-btn" title="Keyboard shortcuts (?)" aria-label="Keyboard shortcuts">
         <span>?</span>
       </button>
-      <button type="button" id="yt-btn-settings" class="yt-icon-btn" title="YouTube search &amp; player settings" aria-label="Settings">
+      <button type="button" id="yt-btn-settings" class="yt-icon-btn" title="YouTube API search settings" aria-label="Settings">
         <span>&#9881;</span>
       </button>
       <button type="button" id="yt-btn-theme" class="yt-icon-btn" title="Toggle light/dark theme" aria-label="Toggle light/dark theme">
@@ -82,6 +85,44 @@
       </button>
     </div>
   </header>
+
+  <!-- Protected Route / View: My Library & Playlist Visibility (?view=library) -->
+  <section class="yt-protected-shell" id="yt-protected-view" hidden aria-label="Protected My Library Route">
+    <div class="yt-protected-card" id="yt-protected-gate" hidden>
+      <div class="yt-protected-badge">&#128274; Protected Route • Supabase Auth</div>
+      <h1>Sign in to access My Library</h1>
+      <p>
+        This protected view lets you manage your private playlists, toggle Public vs. Private visibility, sync local bookmarks to Postgres, and keep timestamped video notes across every device.
+      </p>
+      <div class="yt-protected-actions">
+        <button type="button" id="yt-gate-signin-btn" class="yt-btn-primary">Sign In / Create Account</button>
+        <button type="button" id="yt-gate-back-btn" class="yt-btn-secondary">&#8592; Back to Public Player</button>
+      </div>
+    </div>
+
+    <div class="yt-protected-dashboard" id="yt-protected-dashboard" hidden>
+      <div class="yt-protected-head">
+        <div>
+          <div class="yt-protected-badge is-unlocked">&#10003; Authenticated Session</div>
+          <h1>My Library &amp; Synced Playlists</h1>
+          <p class="yt-muted" id="yt-protected-user-meta">Signed in</p>
+        </div>
+        <div class="yt-protected-actions">
+          <button type="button" id="yt-btn-import-local" class="yt-btn-secondary yt-btn-sm" hidden>Import Local Items to Cloud</button>
+          <button type="button" id="yt-btn-new-playlist-protected" class="yt-btn-primary yt-btn-sm">+ New Playlist</button>
+          <button type="button" id="yt-btn-signout-protected" class="yt-btn-secondary yt-btn-sm yt-danger-text">Sign Out</button>
+          <button type="button" id="yt-btn-close-protected" class="yt-btn-secondary yt-btn-sm">&#8592; Player</button>
+        </div>
+      </div>
+
+      <div class="yt-protected-stats" id="yt-protected-stats"></div>
+
+      <div class="yt-protected-list-wrap">
+        <h2>Your Cloud Playlists (Toggle Public / Private)</h2>
+        <div id="yt-protected-playlists-list" class="yt-protected-list"></div>
+      </div>
+    </div>
+  </section>
 
   <!-- Main YouTube Watch & Sidebar Shell -->
   <main class="yt-layout" id="yt-layout">
@@ -105,7 +146,7 @@
           </div>
           <h1>Watch YouTube on sauravpandey.me</h1>
           <p>
-            Paste any YouTube video, Shorts, Live stream, or Playlist link—or pick from the public playlists &amp; library synced across your devices.
+            Paste any YouTube video, Shorts, Live stream, or Playlist link—or play directly from public playlists synced in Supabase across all your devices.
           </p>
           <div class="yt-supported-formats">
             <code>youtube.com/watch?v=...</code>
@@ -223,10 +264,10 @@
             <button type="button" id="yt-btn-stamp-time" class="yt-mini-btn" title="Insert current player timestamp into notes">+ Timestamp</button>
           </div>
           <div id="yt-notes-body" class="yt-notes-body" hidden>
-            <textarea id="yt-notes-input" class="yt-notes-textarea" rows="4" placeholder="Write notes about this video... Any timestamp like 02:30 or 1:05:10 becomes clickable below."></textarea>
+            <textarea id="yt-notes-input" class="yt-notes-textarea" rows="4" placeholder="Write private notes about this video... Any timestamp like 02:30 or 1:05:10 becomes clickable below."></textarea>
             <div class="yt-notes-footer">
               <div id="yt-timestamp-chips" class="yt-timestamp-chips"></div>
-              <span id="yt-notes-saved-hint" class="yt-muted">Saved locally in browser</span>
+              <span id="yt-notes-saved-hint" class="yt-muted">Sign in to sync private notes via Supabase</span>
             </div>
           </div>
         </div>
@@ -265,10 +306,10 @@
         <div class="yt-section-bar">
           <div style="display: flex; align-items: center; gap: 10px; flex-wrap: wrap;">
             <h2 class="yt-section-heading">Playlists</h2>
-            <span class="yt-cloud-badge" id="yt-cloud-banner-badge">Local Browser</span>
+            <span class="yt-cloud-badge" id="yt-cloud-banner-badge">Connecting to Supabase...</span>
           </div>
           <div style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap;">
-            <button type="button" id="yt-btn-refresh-cloud" class="yt-mini-btn" title="Refresh public library &amp; playlists from GitHub Gist">&#8635; Sync</button>
+            <button type="button" id="yt-btn-refresh-cloud" class="yt-mini-btn" title="Refresh playlists &amp; library from Supabase">&#8635; Refresh</button>
             <button type="button" id="yt-btn-new-playlist-main" class="yt-btn-secondary yt-btn-sm">+ New Playlist</button>
           </div>
         </div>
@@ -282,7 +323,7 @@
         <div class="yt-playlist-detail-header">
           <div>
             <div class="yt-watch-badges">
-              <span class="yt-kind-badge">CUSTOM PLAYLIST</span>
+              <span class="yt-kind-badge" id="yt-detail-visibility-badge">PUBLIC PLAYLIST</span>
               <span class="yt-id-badge" id="yt-detail-count">0 videos</span>
             </div>
             <h3 class="yt-detail-title" id="yt-detail-title">Playlist</h3>
@@ -419,6 +460,10 @@
           <span>Description (optional)</span>
           <textarea id="yt-playlist-desc" rows="2" maxlength="240" placeholder="Short description for this playlist..."></textarea>
         </label>
+        <label class="yt-check-row">
+          <input type="checkbox" id="yt-playlist-public" checked>
+          <span>Public playlist (anyone opening sauravpandey.me/youtube can view &amp; play)</span>
+        </label>
         <div class="yt-dialog-footer">
           <button type="button" id="yt-playlist-cancel" class="yt-btn-secondary">Cancel</button>
           <button type="submit" class="yt-btn-primary" id="yt-playlist-submit">Create Playlist</button>
@@ -448,67 +493,55 @@
     </div>
   </dialog>
 
-  <!-- Cloud Sync (GitHub Gist) Modal -->
-  <dialog id="yt-cloud-dialog" class="yt-dialog yt-dialog-wide" closedby="any" aria-labelledby="yt-cloud-title">
+  <!-- Supabase Auth Modal (Sign In / Sign Up / Magic Link + Account) -->
+  <dialog id="yt-auth-dialog" class="yt-dialog" closedby="any" aria-labelledby="yt-auth-title">
     <div class="yt-dialog-inner">
       <div class="yt-dialog-header">
-        <h2 id="yt-cloud-title">Cloud Sync &amp; Access Anywhere (GitHub Gist)</h2>
-        <button type="button" id="yt-cloud-close" class="yt-dialog-close" aria-label="Close modal">&times;</button>
+        <h2 id="yt-auth-title">Supabase Cloud Sync &amp; Account</h2>
+        <button type="button" id="yt-auth-close" class="yt-dialog-close" aria-label="Close modal">&times;</button>
       </div>
-      <form id="yt-cloud-form" class="yt-dialog-form">
-        <div class="yt-cloud-status-box" id="yt-cloud-status-box">
-          Loading cloud status...
+
+      <!-- Logged-out View -->
+      <div id="yt-auth-logged-out">
+        <div class="yt-auth-tabs" role="tablist">
+          <button type="button" class="yt-auth-tab is-active" data-auth-mode="signin">Sign In</button>
+          <button type="button" class="yt-auth-tab" data-auth-mode="signup">Sign Up</button>
+          <button type="button" class="yt-auth-tab" data-auth-mode="otp">Email Code / Link</button>
         </div>
 
-        <div class="yt-cloud-two-col">
+        <form id="yt-auth-form" class="yt-dialog-form" style="margin-top: 12px;">
           <label class="yt-field">
-            <span>Public GitHub Username (auto-discovery)</span>
-            <input type="text" id="yt-cloud-username" placeholder="5auravpandey" spellcheck="false">
+            <span>Email *</span>
+            <input type="email" id="yt-auth-email" placeholder="you@example.com" required autocomplete="email">
           </label>
-          <label class="yt-field">
-            <span>Public Gist ID (optional / auto-detected)</span>
-            <input type="text" id="yt-cloud-gist-id" placeholder="Auto-detected or paste Gist ID" spellcheck="false">
+          <label class="yt-field" id="yt-auth-password-wrap">
+            <span>Password *</span>
+            <input type="password" id="yt-auth-password" placeholder="At least 6 characters" minlength="6" autocomplete="current-password">
           </label>
-        </div>
+          <label class="yt-field" id="yt-auth-otp-wrap" hidden>
+            <span>6-Digit Email Code (optional — after sending code)</span>
+            <input type="text" id="yt-auth-otp" placeholder="123456" inputmode="numeric" maxlength="10" autocomplete="one-time-code">
+          </label>
 
-        <label class="yt-field">
-          <span>GitHub Gist Token (only needed to create/update from this device)</span>
-          <input type="password" id="yt-cloud-token" placeholder="github_pat_... or ghp_... (saved only in this browser)" autocomplete="off" spellcheck="false">
-        </label>
+          <div id="yt-auth-msg" class="yt-auth-msg" hidden></div>
 
-        <div class="yt-cloud-toggles">
-          <label class="yt-check-row">
-            <input type="checkbox" id="yt-cloud-autosync">
-            <span>Auto-push changes when editing playlists or library (requires token)</span>
-          </label>
-          <label class="yt-check-row">
-            <input type="checkbox" id="yt-cloud-sync-notes">
-            <span>Include video notes in public Gist (leave unchecked to keep notes local)</span>
-          </label>
-        </div>
+          <div class="yt-dialog-footer">
+            <button type="button" id="yt-auth-cancel" class="yt-btn-secondary">Cancel</button>
+            <button type="button" id="yt-auth-verify-otp-btn" class="yt-btn-secondary" hidden>Verify Code</button>
+            <button type="submit" id="yt-auth-submit" class="yt-btn-primary">Sign In</button>
+          </div>
+        </form>
+      </div>
 
+      <!-- Logged-in Account View -->
+      <div id="yt-auth-logged-in" class="yt-dialog-form" hidden>
+        <div class="yt-cloud-status-box" id="yt-auth-account-box"></div>
         <div class="yt-cloud-actions-row">
-          <button type="button" id="yt-btn-cloud-pull" class="yt-btn-secondary">Pull from Cloud</button>
-          <button type="button" id="yt-btn-cloud-push" class="yt-btn-primary">Push / Create Public Gist</button>
-          <button type="button" id="yt-btn-cloud-copy-link" class="yt-btn-secondary">Copy Anywhere Link</button>
-          <button type="button" id="yt-btn-cloud-clear-token" class="yt-btn-secondary yt-danger-text">Remove Token</button>
+          <button type="button" id="yt-auth-open-library" class="yt-btn-primary">Open My Library</button>
+          <button type="button" id="yt-auth-import-local" class="yt-btn-secondary" hidden>Import Local Items</button>
+          <button type="button" id="yt-auth-signout" class="yt-btn-secondary yt-danger-text">Sign Out</button>
         </div>
-
-        <details class="yt-cloud-help">
-          <summary>How to set up cross-device sync in 30 seconds</summary>
-          <ol>
-            <li>On GitHub, go to <strong>Settings &rarr; Developer settings &rarr; Personal access tokens &rarr; Fine-grained tokens</strong> (or Classic PAT with <code>gist</code> scope).</li>
-            <li>For Fine-grained PAT, grant <strong>Account permissions &rarr; Gists: Read and write</strong> (no repository access needed).</li>
-            <li>Paste the token above and click <strong>Push / Create Public Gist</strong>. It creates a public Gist named <code>sauravpandey-youtube-library.json</code> under <code>@5auravpandey</code>.</li>
-            <li>Anyone (and you from any phone or computer) opening <code>sauravpandey.me/youtube</code> automatically loads your public playlists &amp; library. Paste your token on any device where you also want edit/push access.</li>
-          </ol>
-        </details>
-
-        <div class="yt-dialog-footer">
-          <button type="button" id="yt-cloud-cancel" class="yt-btn-secondary">Close</button>
-          <button type="submit" class="yt-btn-primary">Save Config</button>
-        </div>
-      </form>
+      </div>
     </div>
   </dialog>
 
@@ -558,7 +591,8 @@
   <!-- Toast Notification -->
   <div id="yt-toast" class="yt-toast" role="status" aria-live="polite"></div>
 
-  <!-- Scripts -->
-  <script src="/youtube/youtube.js?v=20261213_v4" defer></script>
+  <!-- Scripts (Pinned Supabase JS v2.120.0 + YouTube Hub Controller) -->
+  <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.120.0/dist/umd/supabase.min.js" defer></script>
+  <script src="/youtube/youtube.js?v=20261213_v5" defer></script>
 </body>
 </html>

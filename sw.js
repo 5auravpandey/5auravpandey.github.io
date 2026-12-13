@@ -4,15 +4,15 @@
  * CacheFirst / StaleWhileRevalidate for versioned CSS, JS, Fonts & Assets.
  */
 
-const CACHE_NAME = "sp-portfolio-cache-v20261213_v26";
+const CACHE_NAME = "sp-portfolio-cache-v20261213_v27";
 
 const PRECACHE_ASSETS = [
   "./",
   "index.html",
   "youtube/",
   "youtube/index.html",
-  "youtube/youtube.css?v=20261213_v4",
-  "youtube/youtube.js?v=20261213_v4",
+  "youtube/youtube.css?v=20261213_v5",
+  "youtube/youtube.js?v=20261213_v5",
   "assets/favicon.svg",
   "css/style.css?v=20261112_v22",
   "css/transitions.css?v=20261112_v22",
@@ -64,8 +64,9 @@ self.addEventListener("fetch", (event) => {
     return;
   }
 
-  // Never cache external third-party OAuth, Telegram, or YouTube API/media calls
+  // Never cache external third-party OAuth, Supabase, Telegram, or YouTube API/media calls
   if (
+    request.url.includes("supabase.co") ||
     request.url.includes("telegram.org") ||
     request.url.includes("oauth.telegram.org") ||
     request.url.includes("youtube.com") ||
