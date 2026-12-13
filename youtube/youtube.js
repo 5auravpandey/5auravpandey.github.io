@@ -1,7 +1,7 @@
 /**
  * YouTube Hub Controller for sauravpandey.me/youtube
- * Powered by Supabase Auth + Postgres RLS for cross-device Playlists, Saved Library,
- * Protected Library Route (?view=library), and Private Timestamped Video Notes.
+ * Zero-login study hub powered by Supabase Postgres for cross-device Playlists,
+ * Saved Library, Study Notes & Timestamps, and Queue playback.
  */
 
 (function () {
@@ -23,12 +23,9 @@
 
   let sbClient = null;
   let toastTimer = null;
-  let noteSyncTimer = null;
+  const noteSyncTimers = new Map();
 
   const state = {
-    user: null,
-    authMode: "signin", // 'signin' | 'signup' | 'otp'
-    protectedViewOpen: false,
     cloudStatus: "connecting", // 'connecting' | 'synced' | 'offline' | 'error'
     cloudStatusText: "Connecting to Supabase...",
     current: null,
@@ -47,7 +44,7 @@
     editingPlaylistId: null,
     saveToPlItem: null,
     filterQuery: "",
-    embedMode: "standard",
+    embedMode: "nocookie",
     autoNext: true,
     loop: false,
     playbackRate: 1,
@@ -55,6 +52,7 @@
     notesOpen: false,
     ytPlayer: null,
     ytApiPromise: null,
+    ytApiFailed: false,
     loadToken: 0,
     searchCache: new Map()
   };
@@ -209,7 +207,6 @@
     const key = raw.kind === "playlist" && !vid ? `list:${list}` : `vid:${vid}`;
     return {
       id: raw.id || null,
-      userId: raw.user_id || raw.userId || null,
       source: raw.source || "local",
       key,
       kind: raw.kind === "playlist" && !vid ? "playlist" : "video",
@@ -233,7 +230,6 @@
     return {
       id,
       source: "local",
-      userId: null,
       isPublic: true,
       name: String(raw.name).trim().slice(0, 80) || "Untitled Playlist",
       description: String(raw.description || "").trim().slice(0, 240),
@@ -340,19 +336,15 @@
   }
 
   function rebuildMergedLists() {
-    // Cloud playlists come first, followed by any local browser playlists
-    if (state.user) {
-      state.playlists = [...state.cloudPlaylists];
-      state.saved = [...state.cloudSaved];
-    } else {
-      const hasCloud = state.cloudPlaylists.length > 0;
-      const localToShow = state.localPlaylists.filter(p => !hasCloud || p.items.length > 0);
-      state.playlists = [...state.cloudPlaylists, ...localToShow];
-      const map = new Map();
-      state.cloudSaved.forEach(i => map.set(i.key, i));
-      state.localSaved.forEach(i => { if (!map.has(i.key)) map.set(i.key, i); });
-      state.saved = Array.from(map.values());
-    }
+    // Cloud playlists come first, followed by any pending/offline local playlists with items
+    const hasCloud = state.cloudPlaylists.length > 0;
+    const localToShow = state.localPlaylists.filter(p => !hasCloud || p.items.length > 0);
+    state.playlists = [...state.cloudPlaylists, ...localToShow];
+
+    const map = new Map();
+    state.cloudSaved.forEach(i => map.set(i.key, i));
+    state.localSaved.forEach(i => { if (!map.has(i.key)) map.set(i.key, i); });
+    state.saved = Array.from(map.values());
 
     if (state.activePlaylistId && !state.playlists.some(p => String(p.id) === String(state.activePlaylistId))) {
       state.activePlaylistId = null;
@@ -363,10 +355,9 @@
     return {
       id: "local-watch-later",
       source: "local",
-      userId: null,
       isPublic: true,
       name: "Watch Later",
-      description: "Saved in this browser (Sign In to save to cloud)",
+      description: "Saved in this browser (offline fallback)",
       items: [],
       createdAt: Date.now(),
       updatedAt: Date.now()
@@ -377,7 +368,6 @@
     try {
       const raw = localStorage.getItem(STORAGE_KEY) || localStorage.getItem(LEGACY_STORAGE_KEY);
       if (!raw) {
-        state.localPlaylists = [createDefaultLocalWatchLater()];
         rebuildMergedLists();
         return;
       }
@@ -389,8 +379,6 @@
       }
       if (Array.isArray(parsed.localPlaylists || parsed.playlists)) {
         state.localPlaylists = (parsed.localPlaylists || parsed.playlists).map(sanitizeLocalPlaylist).filter(Boolean);
-      } else {
-        state.localPlaylists = [createDefaultLocalWatchLater()];
       }
       if (Array.isArray(parsed.history)) state.history = parsed.history.map(sanitizeStoredItem).filter(Boolean).slice(0, MAX_HISTORY);
       if (parsed.notes && typeof parsed.notes === "object") {
@@ -435,27 +423,20 @@
   }
 
   /* ========================================================================
-   * Supabase Auth, Protected Route & Cloud Sync
+   * Zero-Login Supabase Cloud Sync
    * ======================================================================== */
 
   function initSupabaseClient() {
     if (window.supabase && typeof window.supabase.createClient === "function") {
-      sbClient = window.supabase.createClient(SUPABASE_URL, SUPABASE_PUBLISHABLE_KEY, {
-        auth: {
-          persistSession: true,
-          autoRefreshToken: true,
-          detectSessionInUrl: true
-        }
-      });
+      sbClient = window.supabase.createClient(SUPABASE_URL, SUPABASE_PUBLISHABLE_KEY);
     } else {
       state.cloudStatus = "offline";
       state.cloudStatusText = "Local Mode (Supabase SDK unavailable)";
+      if (!state.localPlaylists.length) {
+        state.localPlaylists = [createDefaultLocalWatchLater()];
+      }
+      rebuildMergedLists();
     }
-  }
-
-  function getLocalImportCount() {
-    const nonEmptyLocalPls = state.localPlaylists.filter(p => p.items && p.items.length > 0);
-    return nonEmptyLocalPls.length + state.localSaved.length;
   }
 
   function mapSupabasePlaylistRow(row) {
@@ -465,15 +446,13 @@
       id: String(row.id),
       dbId: row.id,
       source: "cloud",
-      userId: row.user_id,
-      isPublic: Boolean(row.is_public),
+      isPublic: true,
       name: row.name,
       description: row.description || "",
       items: sorted.map(it => ({
         id: it.id,
         playlistId: row.id,
         source: "cloud",
-        userId: row.user_id,
         key: it.item_key,
         kind: it.kind,
         videoId: it.video_id || "",
@@ -493,8 +472,7 @@
     return {
       id: row.id,
       source: "cloud",
-      userId: row.user_id,
-      isPublic: Boolean(row.is_public),
+      isPublic: true,
       key: row.item_key,
       kind: row.kind,
       videoId: row.video_id || "",
@@ -506,118 +484,29 @@
     };
   }
 
-  async function ensureStarterWatchLaterForUser() {
-    if (!sbClient || !state.user) return;
-    const ownCloud = state.cloudPlaylists.filter(p => p.userId === state.user.id);
-    if (ownCloud.length > 0) return;
+  async function syncPendingLocalToSupabase({ silent = true } = {}) {
+    if (!sbClient) return 0;
 
-    const { data, error } = await sbClient
-      .from("playlists")
-      .insert({
-        user_id: state.user.id,
-        name: "Watch Later",
-        description: "Quickly add any video you want to watch from anywhere",
-        is_public: true
-      })
-      .select("id, user_id, name, description, is_public, created_at, updated_at")
-      .single();
-
-    if (!error && data) {
-      state.cloudPlaylists.unshift(mapSupabasePlaylistRow({ ...data, playlist_items: [] }));
-      rebuildMergedLists();
-    }
-  }
-
-  async function loadCloudData({ silent = true } = {}) {
-    if (!sbClient) {
-      updateAuthAndCloudUI();
-      return;
-    }
-
-    state.cloudStatus = "connecting";
-    state.cloudStatusText = "Syncing with Supabase...";
-    updateAuthAndCloudUI();
-
-    try {
-      const { data: plData, error: plErr } = await sbClient
-        .from("playlists")
-        .select("id, user_id, name, description, is_public, created_at, updated_at, playlist_items(id, item_key, kind, video_id, list_id, start_seconds, title, channel, position, created_at)")
-        .order("updated_at", { ascending: false });
-
-      if (plErr) throw plErr;
-
-      const { data: savedData, error: savedErr } = await sbClient
-        .from("saved_videos")
-        .select("id, user_id, item_key, kind, video_id, list_id, start_seconds, title, channel, is_public, created_at")
-        .order("created_at", { ascending: false });
-
-      if (savedErr) throw savedErr;
-
-      state.cloudPlaylists = (plData || []).map(mapSupabasePlaylistRow);
-      state.cloudSaved = (savedData || []).map(mapSupabaseSavedRow);
-
-      if (state.user) {
-        const { data: notesData, error: notesErr } = await sbClient
-          .from("video_notes")
-          .select("item_key, content")
-          .eq("user_id", state.user.id);
-
-        if (!notesErr && Array.isArray(notesData)) {
-          notesData.forEach(n => {
-            if (n.item_key && n.content) {
-              state.notes[n.item_key] = n.content;
-            }
-          });
-        }
-        await ensureStarterWatchLaterForUser();
-      }
-
-      state.cloudStatus = "synced";
-      state.cloudStatusText = state.user
-        ? `Supabase Cloud • ${state.user.email}`
-        : `Public Supabase Library (${state.cloudPlaylists.length} playlist${state.cloudPlaylists.length === 1 ? "" : "s"})`;
-
-      rebuildMergedLists();
-      updateAuthAndCloudUI();
-      renderNowPlayingMeta();
-      renderNotesSection();
-      renderAllLists();
-      if (state.protectedViewOpen) renderProtectedView();
-      if (!silent) showToast("Refreshed from Supabase!");
-    } catch (err) {
-      console.warn("Supabase fetch error:", err);
-      state.cloudStatus = "error";
-      state.cloudStatusText = "Cloud sync error — using local storage";
-      rebuildMergedLists();
-      updateAuthAndCloudUI();
-      if (!silent) showToast(`Supabase error: ${err.message || "Could not load data"}`);
-    }
-  }
-
-  async function importLocalItemsToSupabase() {
-    if (!sbClient || !state.user) {
-      openAuthDialog("signin");
-      return;
-    }
-
-    let importedCount = 0;
     const nonEmptyLocalPls = state.localPlaylists.filter(p => p.items && p.items.length > 0);
+    const hasLocalNotes = Object.keys(state.notes).some(k => state.notes[k] && state.notes[k].trim());
+    if (!nonEmptyLocalPls.length && !state.localSaved.length && !hasLocalNotes) return 0;
+
+    let syncedCount = 0;
 
     for (const localPl of nonEmptyLocalPls) {
       let targetPl = state.cloudPlaylists.find(
-        p => p.userId === state.user.id && p.name.toLowerCase() === localPl.name.toLowerCase()
+        p => p.name.toLowerCase() === localPl.name.toLowerCase()
       );
 
       if (!targetPl) {
         const { data, error } = await sbClient
           .from("playlists")
           .insert({
-            user_id: state.user.id,
             name: localPl.name,
             description: localPl.description || "",
             is_public: true
           })
-          .select("id, user_id, name, description, is_public, created_at, updated_at")
+          .select("id, name, description, is_public, created_at, updated_at")
           .single();
 
         if (!error && data) {
@@ -643,7 +532,7 @@
               channel: it.channel || "YouTube",
               position: pos++
             }, { onConflict: "playlist_id,item_key" });
-          if (!itemErr) importedCount++;
+          if (!itemErr) syncedCount++;
         }
       }
     }
@@ -652,7 +541,6 @@
       const { error } = await sbClient
         .from("saved_videos")
         .upsert({
-          user_id: state.user.id,
           item_key: localVid.key,
           kind: localVid.kind,
           video_id: localVid.videoId || "",
@@ -661,44 +549,132 @@
           title: localVid.title,
           channel: localVid.channel || "YouTube",
           is_public: true
-        }, { onConflict: "user_id,item_key" });
-      if (!error) importedCount++;
+        }, { onConflict: "item_key" });
+      if (!error) syncedCount++;
     }
 
     state.localPlaylists = [];
     state.localSaved = [];
     saveLocalStorage();
-    await loadCloudData({ silent: true });
-    showToast(importedCount ? `Imported ${importedCount} item(s) to Supabase!` : "Local items synced to Supabase!");
+    if (!silent && syncedCount > 0) {
+      showToast(`Synced ${syncedCount} item(s) to Supabase Cloud!`);
+    }
+    return syncedCount;
   }
 
-  function updateAuthAndCloudUI() {
-    const authBtn = document.getElementById("yt-btn-auth");
-    const authLabel = document.getElementById("yt-auth-label");
-    const protectedBtn = document.getElementById("yt-btn-protected-view");
-    const protectedLabel = document.getElementById("yt-protected-btn-label");
+  async function loadCloudData({ silent = true } = {}) {
+    if (!sbClient) {
+      updateCloudUI();
+      return;
+    }
+
+    state.cloudStatus = "connecting";
+    state.cloudStatusText = "Syncing with Supabase...";
+    updateCloudUI();
+
+    try {
+      const [plRes, savedRes, notesRes] = await Promise.all([
+        sbClient
+          .from("playlists")
+          .select("id, name, description, is_public, created_at, updated_at, playlist_items(id, item_key, kind, video_id, list_id, start_seconds, title, channel, position, created_at)")
+          .order("updated_at", { ascending: false }),
+        sbClient
+          .from("saved_videos")
+          .select("id, item_key, kind, video_id, list_id, start_seconds, title, channel, is_public, created_at")
+          .order("created_at", { ascending: false }),
+        sbClient
+          .from("video_notes")
+          .select("item_key, content")
+      ]);
+
+      if (plRes.error) throw plRes.error;
+      if (savedRes.error) throw savedRes.error;
+
+      state.cloudPlaylists = (plRes.data || []).map(mapSupabasePlaylistRow);
+      state.cloudSaved = (savedRes.data || []).map(mapSupabaseSavedRow);
+
+      const cloudNoteKeys = new Set();
+      if (!notesRes.error && Array.isArray(notesRes.data)) {
+        notesRes.data.forEach(n => {
+          if (n.item_key && n.content) {
+            state.notes[n.item_key] = n.content;
+            cloudNoteKeys.add(n.item_key);
+          }
+        });
+      }
+
+      // Push any local-only study notes up once if not yet in cloud
+      const localOnlyNotes = Object.keys(state.notes).filter(k => !cloudNoteKeys.has(k) && state.notes[k].trim());
+      if (localOnlyNotes.length) {
+        await Promise.all(localOnlyNotes.map(k => (
+          sbClient.from("video_notes").upsert({ item_key: k, content: state.notes[k] }, { onConflict: "item_key" })
+        )));
+      }
+
+      const migrated = await syncPendingLocalToSupabase({ silent: true });
+      if (migrated > 0) {
+        const [plRefetch, savedRefetch] = await Promise.all([
+          sbClient
+            .from("playlists")
+            .select("id, name, description, is_public, created_at, updated_at, playlist_items(id, item_key, kind, video_id, list_id, start_seconds, title, channel, position, created_at)")
+            .order("updated_at", { ascending: false }),
+          sbClient
+            .from("saved_videos")
+            .select("id, item_key, kind, video_id, list_id, start_seconds, title, channel, is_public, created_at")
+            .order("created_at", { ascending: false })
+        ]);
+        if (!plRefetch.error) state.cloudPlaylists = (plRefetch.data || []).map(mapSupabasePlaylistRow);
+        if (!savedRefetch.error) state.cloudSaved = (savedRefetch.data || []).map(mapSupabaseSavedRow);
+      }
+
+      // Drop empty local-watch-later placeholder once cloud playlists are loaded
+      if (state.cloudPlaylists.length > 0 && state.localPlaylists.every(p => p.items.length === 0)) {
+        if (state.localPlaylists.length > 0) {
+          state.localPlaylists = [];
+          saveLocalStorage();
+        }
+      }
+
+      state.cloudStatus = "synced";
+      state.cloudStatusText = `Supabase Cloud • ${state.cloudPlaylists.length} playlist${state.cloudPlaylists.length === 1 ? "" : "s"}`;
+
+      rebuildMergedLists();
+      updateCloudUI();
+      renderNowPlayingMeta();
+      renderNotesSection();
+      renderAllLists();
+      if (!silent) showToast("Refreshed from Supabase Cloud!");
+    } catch (err) {
+      console.warn("Supabase fetch error:", err);
+      state.cloudStatus = "error";
+      state.cloudStatusText = "Local Mode (Cloud offline)";
+      if (!state.cloudPlaylists.length && !state.localPlaylists.length) {
+        state.localPlaylists = [createDefaultLocalWatchLater()];
+      }
+      rebuildMergedLists();
+      updateCloudUI();
+      renderNowPlayingMeta();
+      renderAllLists();
+      if (!silent) showToast(`Cloud refresh failed: ${err.message || "using local storage"}`);
+    }
+  }
+
+  function updateCloudUI() {
+    const cloudBtn = document.getElementById("yt-btn-cloud-sync");
+    const cloudLabel = document.getElementById("yt-cloud-label");
     const badge = document.getElementById("yt-cloud-banner-badge");
     const notesHint = document.getElementById("yt-notes-saved-hint");
 
-    if (authBtn) {
-      authBtn.classList.toggle("is-synced", Boolean(state.user));
-      authBtn.classList.toggle("is-syncing", state.cloudStatus === "connecting");
-      authBtn.classList.toggle("is-error", state.cloudStatus === "error");
+    if (cloudBtn) {
+      cloudBtn.classList.toggle("is-synced", state.cloudStatus === "synced");
+      cloudBtn.classList.toggle("is-syncing", state.cloudStatus === "connecting");
+      cloudBtn.classList.toggle("is-error", state.cloudStatus === "error" || state.cloudStatus === "offline");
     }
 
-    if (authLabel) {
-      if (state.user) {
-        const email = state.user.email || "Signed In";
-        authLabel.textContent = email.length > 16 ? email.slice(0, 14) + "…" : email;
-      } else {
-        authLabel.textContent = "Sign In";
-      }
-    }
-
-    if (protectedBtn && protectedLabel) {
-      protectedBtn.setAttribute("aria-pressed", String(state.protectedViewOpen));
-      protectedBtn.classList.toggle("is-active", state.protectedViewOpen);
-      protectedLabel.textContent = state.user ? "🔓 My Library" : "🔒 My Library";
+    if (cloudLabel) {
+      if (state.cloudStatus === "synced") cloudLabel.textContent = "Cloud Synced";
+      else if (state.cloudStatus === "connecting") cloudLabel.textContent = "Syncing...";
+      else cloudLabel.textContent = "Local Only";
     }
 
     if (badge) {
@@ -707,195 +683,9 @@
     }
 
     if (notesHint) {
-      notesHint.textContent = state.user
-        ? "Synced privately to your Supabase account"
-        : "Saved locally (Sign In to sync notes via Supabase)";
-    }
-
-    updateAuthDialogView();
-  }
-
-  function updateAuthDialogView() {
-    const loggedOut = document.getElementById("yt-auth-logged-out");
-    const loggedIn = document.getElementById("yt-auth-logged-in");
-    const accountBox = document.getElementById("yt-auth-account-box");
-    const importBtn = document.getElementById("yt-auth-import-local");
-    if (!loggedOut || !loggedIn) return;
-
-    if (state.user) {
-      loggedOut.hidden = true;
-      loggedIn.hidden = false;
-      const ownCount = state.cloudPlaylists.filter(p => p.userId === state.user.id).length;
-      if (accountBox) {
-        accountBox.innerHTML = `
-          <div><strong>Signed In:</strong> ${escapeHTML(state.user.email || state.user.id)}</div>
-          <div><strong>User ID:</strong> <code>${escapeHTML(state.user.id)}</code></div>
-          <div><strong>Cloud Playlists:</strong> ${ownCount} &bull; <strong>Saved Videos:</strong> ${state.cloudSaved.filter(s => s.userId === state.user.id).length}</div>
-        `;
-      }
-      if (importBtn) {
-        importBtn.hidden = getLocalImportCount() === 0;
-      }
-    } else {
-      loggedOut.hidden = false;
-      loggedIn.hidden = true;
-    }
-  }
-
-  function setAuthMessage(text, type = "") {
-    const msgEl = document.getElementById("yt-auth-msg");
-    if (!msgEl) return;
-    if (!text) {
-      msgEl.hidden = true;
-      msgEl.textContent = "";
-      msgEl.className = "yt-auth-msg";
-      return;
-    }
-    msgEl.hidden = false;
-    msgEl.textContent = text;
-    msgEl.className = `yt-auth-msg ${type ? `is-${type}` : ""}`;
-  }
-
-  function setAuthMode(mode) {
-    state.authMode = mode;
-    document.querySelectorAll(".yt-auth-tab").forEach(btn => {
-      btn.classList.toggle("is-active", btn.dataset.authMode === mode);
-    });
-    const pwWrap = document.getElementById("yt-auth-password-wrap");
-    const pwInput = document.getElementById("yt-auth-password");
-    const otpWrap = document.getElementById("yt-auth-otp-wrap");
-    const verifyOtpBtn = document.getElementById("yt-auth-verify-otp-btn");
-    const submitBtn = document.getElementById("yt-auth-submit");
-
-    setAuthMessage("");
-
-    if (mode === "otp") {
-      if (pwWrap) pwWrap.hidden = true;
-      if (pwInput) pwInput.required = false;
-      if (otpWrap) otpWrap.hidden = false;
-      if (verifyOtpBtn) verifyOtpBtn.hidden = false;
-      if (submitBtn) submitBtn.textContent = "Send Link / Code";
-    } else {
-      if (pwWrap) pwWrap.hidden = false;
-      if (pwInput) {
-        pwInput.required = true;
-        pwInput.autocomplete = mode === "signup" ? "new-password" : "current-password";
-      }
-      if (otpWrap) otpWrap.hidden = true;
-      if (verifyOtpBtn) verifyOtpBtn.hidden = true;
-      if (submitBtn) submitBtn.textContent = mode === "signup" ? "Create Account" : "Sign In";
-    }
-  }
-
-  function openAuthDialog(mode = "signin") {
-    const dialog = document.getElementById("yt-auth-dialog");
-    if (!dialog) return;
-    setAuthMode(mode);
-    updateAuthDialogView();
-    dialog.showModal();
-    if (!state.user) {
-      const emailEl = document.getElementById("yt-auth-email");
-      if (emailEl) emailEl.focus();
-    }
-  }
-
-  async function setProtectedView(open, { updateHistory = true } = {}) {
-    state.protectedViewOpen = Boolean(open);
-    const protectedEl = document.getElementById("yt-protected-view");
-    const mainLayout = document.getElementById("yt-layout");
-
-    if (protectedEl) protectedEl.hidden = !state.protectedViewOpen;
-    if (mainLayout) mainLayout.hidden = state.protectedViewOpen;
-
-    if (updateHistory && window.location.protocol.startsWith("http")) {
-      try {
-        const url = new URL(window.location.href);
-        if (state.protectedViewOpen) url.searchParams.set("view", "library");
-        else url.searchParams.delete("view");
-        window.history.replaceState(null, "", url.toString());
-      } catch (e) {}
-    }
-
-    if (state.protectedViewOpen && sbClient) {
-      // Protected Route Guard: verify live user JWT with Supabase Auth server
-      try {
-        const { data, error } = await sbClient.auth.getUser();
-        state.user = (!error && data && data.user) ? data.user : null;
-      } catch (e) {
-        state.user = null;
-      }
-    }
-
-    updateAuthAndCloudUI();
-    renderProtectedView();
-  }
-
-  function renderProtectedView() {
-    const gate = document.getElementById("yt-protected-gate");
-    const dash = document.getElementById("yt-protected-dashboard");
-    const meta = document.getElementById("yt-protected-user-meta");
-    const stats = document.getElementById("yt-protected-stats");
-    const list = document.getElementById("yt-protected-playlists-list");
-    const importBtn = document.getElementById("yt-btn-import-local");
-    if (!gate || !dash) return;
-
-    if (!state.user) {
-      gate.hidden = false;
-      dash.hidden = true;
-      return;
-    }
-
-    gate.hidden = true;
-    dash.hidden = false;
-
-    if (meta) {
-      meta.textContent = `Signed in as ${state.user.email || state.user.id}`;
-    }
-
-    if (importBtn) {
-      const count = getLocalImportCount();
-      importBtn.hidden = count === 0;
-      if (count > 0) importBtn.textContent = `Import ${count} Local Item(s) to Cloud`;
-    }
-
-    const ownPlaylists = state.cloudPlaylists.filter(p => p.userId === state.user.id);
-    const ownSaved = state.cloudSaved.filter(s => s.userId === state.user.id);
-    const notesCount = Object.keys(state.notes).length;
-    const totalTracks = ownPlaylists.reduce((acc, p) => acc + p.items.length, 0);
-
-    if (stats) {
-      stats.innerHTML = `
-        <div class="yt-stat-card"><div class="yt-stat-num">${ownPlaylists.length}</div><div class="yt-stat-label">Cloud Playlists</div></div>
-        <div class="yt-stat-card"><div class="yt-stat-num">${totalTracks}</div><div class="yt-stat-label">Playlist Videos</div></div>
-        <div class="yt-stat-card"><div class="yt-stat-num">${ownSaved.length}</div><div class="yt-stat-label">Saved Videos</div></div>
-        <div class="yt-stat-card"><div class="yt-stat-num">${notesCount}</div><div class="yt-stat-label">Private Notes</div></div>
-      `;
-    }
-
-    if (list) {
-      if (!ownPlaylists.length) {
-        list.innerHTML = `<div class="yt-grid-empty">No cloud playlists yet. Click "+ New Playlist" to create one.</div>`;
-        return;
-      }
-
-      list.innerHTML = ownPlaylists.map(pl => `
-        <div class="yt-protected-row" data-protected-pl-id="${escapeHTML(pl.id)}">
-          <div>
-            <strong>${escapeHTML(pl.name)}</strong>
-            <div class="yt-muted" style="font-size: 12px;">
-              ${pl.items.length} video(s) &bull; ${pl.isPublic ? "Public (anyone can watch)" : "Private (only visible to you)"}
-            </div>
-          </div>
-          <div style="display: flex; gap: 6px; flex-wrap: wrap;">
-            <button type="button" class="yt-mini-btn" data-p-action="play">&#9654; Play</button>
-            <button type="button" class="yt-mini-btn" data-p-action="toggle-public">
-              ${pl.isPublic ? "Make Private" : "Make Public"}
-            </button>
-            <button type="button" class="yt-mini-btn" data-p-action="edit">Edit</button>
-            <button type="button" class="yt-mini-btn yt-danger-text" data-p-action="delete">Delete</button>
-          </div>
-        </div>
-      `).join("");
+      notesHint.textContent = state.cloudStatus === "synced"
+        ? "Study notes sync automatically via Supabase"
+        : "Saved in browser (syncs when Supabase reconnects)";
     }
   }
 
@@ -905,13 +695,18 @@
 
   function loadYouTubeIframeAPI() {
     if (window.YT && typeof window.YT.Player === "function") return Promise.resolve(window.YT);
+    if (state.ytApiFailed) return Promise.reject(new Error("YouTube IFrame API unavailable"));
     if (state.ytApiPromise) return state.ytApiPromise;
 
     state.ytApiPromise = new Promise((resolve, reject) => {
       let settled = false;
       const timer = setTimeout(() => {
-        if (!settled) { settled = true; reject(new Error("YouTube IFrame API timeout")); }
-      }, 2800);
+        if (!settled) {
+          settled = true;
+          state.ytApiFailed = true;
+          reject(new Error("YouTube IFrame API timeout"));
+        }
+      }, 1500);
 
       const prevReady = window.onYouTubeIframeAPIReady;
       window.onYouTubeIframeAPIReady = function () {
@@ -923,7 +718,12 @@
       script.src = "https://www.youtube.com/iframe_api";
       script.async = true;
       script.onerror = () => {
-        if (!settled) { settled = true; clearTimeout(timer); reject(new Error("YouTube IFrame API failed")); }
+        if (!settled) {
+          settled = true;
+          clearTimeout(timer);
+          state.ytApiFailed = true;
+          reject(new Error("YouTube IFrame API failed"));
+        }
       };
       document.head.appendChild(script);
     });
@@ -950,6 +750,7 @@
     const titleEl = document.getElementById("yt-error-title");
     const descEl = document.getElementById("yt-error-desc");
     const linkEl = document.getElementById("yt-error-external-link");
+    const switchBtn = document.getElementById("yt-error-switch-embed");
     if (!overlay) return;
 
     let msg = "This video could not be played in the embedded player.";
@@ -962,6 +763,11 @@
     if (titleEl) titleEl.textContent = `Playback Error (${code})`;
     if (descEl) descEl.textContent = msg;
     if (linkEl) linkEl.href = getWatchUrl(item);
+    if (switchBtn) {
+      switchBtn.textContent = state.embedMode === "nocookie"
+        ? "Try Standard Embed (youtube.com)"
+        : "Try No-Cookie Embed (youtube-nocookie.com)";
+    }
     overlay.hidden = false;
   }
 
@@ -999,27 +805,19 @@
       renderPlaylistViews();
       renderAllLists();
 
-      // Persist resolved YouTube metadata to owned Supabase rows
-      if (sbClient && state.user && (updatedTitle || updatedChannel)) {
+      // Persist resolved YouTube metadata to Supabase rows
+      if (sbClient && state.cloudStatus !== "offline" && (updatedTitle || updatedChannel)) {
         const patch = {};
         if (updatedTitle) patch.title = updatedTitle;
         if (updatedChannel) patch.channel = updatedChannel;
 
-        const ownPlaylistIds = state.cloudPlaylists
-          .filter(p => p.userId === state.user.id)
-          .map(p => p.dbId);
-
-        if (ownPlaylistIds.length) {
-          sbClient.from("playlist_items")
-            .update(patch)
-            .eq("item_key", key)
-            .in("playlist_id", ownPlaylistIds)
-            .then(() => {});
-        }
+        sbClient.from("playlist_items")
+          .update(patch)
+          .eq("item_key", key)
+          .then(() => {});
         sbClient.from("saved_videos")
           .update(patch)
           .eq("item_key", key)
-          .eq("user_id", state.user.id)
           .then(() => {});
       }
     }
@@ -1084,10 +882,6 @@
   async function playItem(rawItem, options = {}) {
     const item = sanitizeStoredItem(rawItem);
     if (!item) return;
-
-    if (state.protectedViewOpen) {
-      setProtectedView(false);
-    }
 
     const { autoplay = true, recordHistory = true, updateUrl = true } = options;
     const token = ++state.loadToken;
@@ -1190,25 +984,25 @@
   async function toggleSaveItem(item) {
     if (!item) return;
 
-    if (sbClient && state.user) {
-      const existing = state.cloudSaved.find(s => s.key === item.key && s.userId === state.user.id);
+    if (sbClient) {
+      const existing = state.cloudSaved.find(s => s.key === item.key);
       if (existing) {
         const { error } = await sbClient
           .from("saved_videos")
           .delete()
-          .eq("id", existing.id)
-          .eq("user_id", state.user.id);
-        if (error) {
-          showToast(`Could not remove: ${error.message}`);
+          .eq("id", existing.id);
+        if (!error) {
+          state.cloudSaved = state.cloudSaved.filter(s => s.id !== existing.id);
+          rebuildMergedLists();
+          renderNowPlayingMeta();
+          renderAllLists();
+          showToast("Removed from Supabase Library.");
           return;
         }
-        state.cloudSaved = state.cloudSaved.filter(s => s.id !== existing.id);
-        showToast("Removed from Supabase Library.");
       } else {
         const { data, error } = await sbClient
           .from("saved_videos")
           .upsert({
-            user_id: state.user.id,
             item_key: item.key,
             kind: item.kind,
             video_id: item.videoId || "",
@@ -1217,21 +1011,21 @@
             title: item.title,
             channel: item.channel || "YouTube",
             is_public: true
-          }, { onConflict: "user_id,item_key" })
+          }, { onConflict: "item_key" })
           .select("*")
           .single();
-        if (error) {
-          showToast(`Could not save: ${error.message}`);
+        if (!error && data) {
+          state.cloudSaved = state.cloudSaved.filter(s => s.key !== item.key);
+          state.cloudSaved.unshift(mapSupabaseSavedRow(data));
+          state.localSaved = state.localSaved.filter(s => s.key !== item.key);
+          saveLocalStorage();
+          rebuildMergedLists();
+          renderNowPlayingMeta();
+          renderAllLists();
+          showToast("Saved to Supabase Library!");
           return;
         }
-        state.cloudSaved.unshift(mapSupabaseSavedRow(data));
-        showToast("Saved to Supabase Library!");
       }
-      rebuildMergedLists();
-      renderNowPlayingMeta();
-      renderAllLists();
-      if (state.protectedViewOpen) renderProtectedView();
-      return;
     }
 
     const exists = state.localSaved.some(s => s.key === item.key);
@@ -1240,7 +1034,7 @@
       showToast("Removed from browser library.");
     } else {
       state.localSaved.unshift({ ...item, source: "local", addedAt: Date.now() });
-      showToast("Saved in browser — Sign In to sync across devices!");
+      showToast("Saved locally (syncs when Supabase reconnects).");
     }
     saveLocalStorage();
     rebuildMergedLists();
@@ -1298,77 +1092,68 @@
    * ======================================================================== */
 
   function isOwnerOfPlaylist(pl) {
-    if (!pl) return false;
-    if (pl.source === "local") return true;
-    return Boolean(state.user && pl.userId === state.user.id);
+    return Boolean(pl);
   }
 
-  async function createPlaylist(name, description = "", initialItem = null, isPublic = true) {
+  async function createPlaylist(name, description = "", initialItem = null) {
     const cleanName = (name || "").trim().slice(0, 80);
     if (!cleanName) return null;
     const cleanDesc = (description || "").trim().slice(0, 240);
     const cleanInitial = initialItem ? sanitizeStoredItem(initialItem) : null;
 
-    if (sbClient && state.user) {
+    if (sbClient) {
       const { data, error } = await sbClient
         .from("playlists")
         .insert({
-          user_id: state.user.id,
           name: cleanName,
           description: cleanDesc,
-          is_public: Boolean(isPublic)
+          is_public: true
         })
-        .select("id, user_id, name, description, is_public, created_at, updated_at")
+        .select("id, name, description, is_public, created_at, updated_at")
         .single();
 
-      if (error) {
-        showToast(`Could not create playlist: ${error.message}`);
-        return null;
-      }
+      if (!error && data) {
+        const newPl = mapSupabasePlaylistRow({ ...data, playlist_items: [] });
+        if (cleanInitial) {
+          const { data: itemRow, error: itemErr } = await sbClient
+            .from("playlist_items")
+            .insert({
+              playlist_id: newPl.dbId,
+              item_key: cleanInitial.key,
+              kind: cleanInitial.kind,
+              video_id: cleanInitial.videoId || "",
+              list_id: cleanInitial.listId || "",
+              start_seconds: cleanInitial.startSeconds || 0,
+              title: cleanInitial.title,
+              channel: cleanInitial.channel || "YouTube",
+              position: 0
+            })
+            .select("*")
+            .single();
 
-      const newPl = mapSupabasePlaylistRow({ ...data, playlist_items: [] });
-      if (cleanInitial) {
-        const { data: itemRow, error: itemErr } = await sbClient
-          .from("playlist_items")
-          .insert({
-            playlist_id: newPl.dbId,
-            item_key: cleanInitial.key,
-            kind: cleanInitial.kind,
-            video_id: cleanInitial.videoId || "",
-            list_id: cleanInitial.listId || "",
-            start_seconds: cleanInitial.startSeconds || 0,
-            title: cleanInitial.title,
-            channel: cleanInitial.channel || "YouTube",
-            position: 0
-          })
-          .select("*")
-          .single();
-
-        if (!itemErr && itemRow) {
-          newPl.items.push({
-            ...cleanInitial,
-            id: itemRow.id,
-            playlistId: newPl.dbId,
-            source: "cloud",
-            userId: state.user.id,
-            position: 0
-          });
+          if (!itemErr && itemRow) {
+            newPl.items.push({
+              ...cleanInitial,
+              id: itemRow.id,
+              playlistId: newPl.dbId,
+              source: "cloud",
+              position: 0
+            });
+          }
         }
-      }
 
-      state.cloudPlaylists.unshift(newPl);
-      state.activePlaylistId = newPl.id;
-      rebuildMergedLists();
-      renderPlaylistViews();
-      renderAllLists();
-      if (state.protectedViewOpen) renderProtectedView();
-      return newPl;
+        state.cloudPlaylists.unshift(newPl);
+        state.activePlaylistId = newPl.id;
+        rebuildMergedLists();
+        renderPlaylistViews();
+        renderAllLists();
+        return newPl;
+      }
     }
 
     const localPl = {
       id: `local-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
       source: "local",
-      userId: null,
       isPublic: true,
       name: cleanName,
       description: cleanDesc,
@@ -1385,25 +1170,18 @@
     return localPl;
   }
 
-  async function updatePlaylistInfo(id, name, description, isPublic) {
+  async function updatePlaylistInfo(id, name, description) {
     const pl = state.playlists.find(p => String(p.id) === String(id));
     if (!pl) return false;
-    if (!isOwnerOfPlaylist(pl)) {
-      openAuthDialog("signin");
-      showToast("Sign in as the playlist owner to edit.");
-      return false;
-    }
 
     const cleanName = (name || "").trim().slice(0, 80) || pl.name;
     const cleanDesc = (description || "").trim().slice(0, 240);
-    const nextPublic = typeof isPublic === "boolean" ? isPublic : pl.isPublic;
 
-    if (pl.source === "cloud" && sbClient && state.user) {
+    if (pl.source === "cloud" && sbClient) {
       const { error } = await sbClient
         .from("playlists")
-        .update({ name: cleanName, description: cleanDesc, is_public: nextPublic })
-        .eq("id", pl.dbId)
-        .eq("user_id", state.user.id);
+        .update({ name: cleanName, description: cleanDesc, is_public: true })
+        .eq("id", pl.dbId);
 
       if (error) {
         showToast(`Could not update playlist: ${error.message}`);
@@ -1413,31 +1191,23 @@
 
     pl.name = cleanName;
     pl.description = cleanDesc;
-    pl.isPublic = nextPublic;
     pl.updatedAt = Date.now();
     if (pl.source === "local") saveLocalStorage();
     rebuildMergedLists();
     renderPlaylistViews();
     renderAllLists();
-    if (state.protectedViewOpen) renderProtectedView();
     return true;
   }
 
   async function deletePlaylist(id) {
     const pl = state.playlists.find(p => String(p.id) === String(id));
     if (!pl) return;
-    if (!isOwnerOfPlaylist(pl)) {
-      openAuthDialog("signin");
-      showToast("Sign in as the playlist owner to delete.");
-      return;
-    }
 
-    if (pl.source === "cloud" && sbClient && state.user) {
+    if (pl.source === "cloud" && sbClient) {
       const { error } = await sbClient
         .from("playlists")
         .delete()
-        .eq("id", pl.dbId)
-        .eq("user_id", state.user.id);
+        .eq("id", pl.dbId);
 
       if (error) {
         showToast(`Could not delete playlist: ${error.message}`);
@@ -1453,7 +1223,6 @@
     rebuildMergedLists();
     renderPlaylistViews();
     renderAllLists();
-    if (state.protectedViewOpen) renderProtectedView();
     showToast("Playlist deleted.");
   }
 
@@ -1462,15 +1231,9 @@
     const clean = sanitizeStoredItem(rawItem);
     if (!pl || !clean) return null;
 
-    if (!isOwnerOfPlaylist(pl)) {
-      openAuthDialog("signin");
-      showToast("Sign in to add or remove videos from cloud playlists.");
-      return null;
-    }
-
     const idx = pl.items.findIndex(i => i.key === clean.key);
 
-    if (pl.source === "cloud" && sbClient && state.user) {
+    if (pl.source === "cloud" && sbClient) {
       if (idx >= 0) {
         const { error } = await sbClient
           .from("playlist_items")
@@ -1514,7 +1277,6 @@
           id: data.id,
           playlistId: pl.dbId,
           source: "cloud",
-          userId: state.user.id,
           position
         });
         pl.updatedAt = Date.now();
@@ -1525,7 +1287,7 @@
       }
     }
 
-    // Local browser playlist
+    // Local browser playlist fallback
     let added = false;
     if (idx >= 0) {
       pl.items.splice(idx, 1);
@@ -1542,10 +1304,7 @@
 
   async function reorderPlaylistTrack(playlistId, idx, delta) {
     const pl = state.playlists.find(p => String(p.id) === String(playlistId));
-    if (!pl || !isOwnerOfPlaylist(pl)) {
-      openAuthDialog("signin");
-      return;
-    }
+    if (!pl) return;
     const nextIdx = idx + delta;
     if (idx < 0 || nextIdx < 0 || nextIdx >= pl.items.length) return;
 
@@ -1554,7 +1313,7 @@
     pl.items.forEach((it, i) => { it.position = i; });
     pl.updatedAt = Date.now();
 
-    if (pl.source === "cloud" && sbClient && state.user) {
+    if (pl.source === "cloud" && sbClient) {
       await Promise.all(pl.items.map((it, i) => (
         sbClient.from("playlist_items")
           .update({ position: i })
@@ -1599,22 +1358,15 @@
     const submitBtn = document.getElementById("yt-playlist-submit");
     const nameInput = document.getElementById("yt-playlist-name");
     const descInput = document.getElementById("yt-playlist-desc");
-    const pubInput = document.getElementById("yt-playlist-public");
     if (!dialog) return;
 
     const existing = editId ? state.playlists.find(p => String(p.id) === String(editId)) : null;
-    if (existing && !isOwnerOfPlaylist(existing)) {
-      openAuthDialog("signin");
-      showToast("Sign in as the playlist owner to edit.");
-      return;
-    }
 
     state.editingPlaylistId = editId;
     if (titleEl) titleEl.textContent = existing ? "Edit Playlist" : "Create Playlist";
     if (submitBtn) submitBtn.textContent = existing ? "Save Changes" : "Create Playlist";
     if (nameInput) nameInput.value = existing ? existing.name : "";
     if (descInput) descInput.value = existing ? existing.description : "";
-    if (pubInput) pubInput.checked = existing ? existing.isPublic : true;
 
     dialog.showModal();
     if (nameInput) nameInput.focus();
@@ -1636,13 +1388,12 @@
     if (!item || !listEl) return;
 
     if (titleEl) titleEl.textContent = item.title;
-    const editablePlaylists = state.playlists.filter(isOwnerOfPlaylist);
-    if (!editablePlaylists.length) {
-      listEl.innerHTML = `<div class="yt-muted" style="font-size: 13px; padding: 8px 0;">${state.user ? "No playlists yet. Create one below!" : "Sign in to edit cloud playlists, or create a browser playlist below."}</div>`;
+    if (!state.playlists.length) {
+      listEl.innerHTML = `<div class="yt-muted" style="font-size: 13px; padding: 8px 0;">No playlists yet. Create one below!</div>`;
       return;
     }
 
-    listEl.innerHTML = editablePlaylists.map(pl => {
+    listEl.innerHTML = state.playlists.map(pl => {
       const checked = pl.items.some(i => i.key === item.key);
       return `
         <label class="yt-check-item">
@@ -1717,9 +1468,7 @@
     if (channelEl) channelEl.textContent = item.channel || "YouTube";
     if (openYtLink) openYtLink.href = getWatchUrl(item);
 
-    const isSaved = state.user
-      ? state.cloudSaved.some(s => s.key === item.key && s.userId === state.user.id)
-      : state.localSaved.some(s => s.key === item.key);
+    const isSaved = state.saved.some(s => s.key === item.key);
     if (saveBtn) {
       saveBtn.textContent = isSaved ? "★ Saved" : "☆ Save";
       saveBtn.classList.toggle("is-active", isSaved);
@@ -1736,13 +1485,12 @@
     const chipsEl = document.getElementById("yt-quick-pl-chips");
     if (!chipsEl || !state.current) return;
 
-    const editable = state.playlists.filter(isOwnerOfPlaylist);
-    if (!editable.length) {
-      chipsEl.innerHTML = `<span class="yt-muted" style="font-size: 12px;">${state.user ? "Create a playlist →" : "Sign In or create a local playlist →"}</span>`;
+    if (!state.playlists.length) {
+      chipsEl.innerHTML = `<span class="yt-muted" style="font-size: 12px;">Create a playlist &#8594;</span>`;
       return;
     }
 
-    chipsEl.innerHTML = editable.map(pl => {
+    chipsEl.innerHTML = state.playlists.map(pl => {
       const isIn = pl.items.some(i => i.key === state.current.key);
       return `
         <button
@@ -1822,9 +1570,7 @@
   function renderVideoCardHTML(item, options = {}) {
     const { allowDelete = true, playlistMode = false, canEditTrack = true, index = 0, total = 0 } = options;
     const isPlaying = state.current && state.current.key === item.key;
-    const isSaved = state.user
-      ? state.cloudSaved.some(s => s.key === item.key && s.userId === state.user.id)
-      : state.saved.some(s => s.key === item.key);
+    const isSaved = state.saved.some(s => s.key === item.key);
     return `
       <article class="yt-video-card ${isPlaying ? "is-playing" : ""}" data-key="${escapeHTML(item.key)}" data-index="${index}">
         <button type="button" class="yt-thumb-btn" data-action="play" title="Watch ${escapeHTML(item.title)}">
@@ -1857,11 +1603,10 @@
     const detailSection = document.getElementById("yt-playlist-detail");
     const selectEl = document.getElementById("yt-add-playlist-select");
 
-    const editable = state.playlists.filter(isOwnerOfPlaylist);
     if (selectEl) {
-      selectEl.innerHTML = editable.length
-        ? editable.map(pl => `<option value="${escapeHTML(pl.id)}">${escapeHTML(pl.name)} (${pl.items.length})</option>`).join("")
-        : `<option value="">No editable playlists yet</option>`;
+      selectEl.innerHTML = state.playlists.length
+        ? state.playlists.map(pl => `<option value="${escapeHTML(pl.id)}">${escapeHTML(pl.name)} (${pl.items.length})</option>`).join("")
+        : `<option value="">Watch Later (auto-created)</option>`;
     }
 
     renderQuickPlaylistBar();
@@ -1880,14 +1625,14 @@
       if (!filteredPlaylists.length) {
         grid.innerHTML = `
           <div class="yt-grid-empty">
-            ${state.filterQuery ? "No playlists match your search." : "No playlists yet. Sign in and click \"+ New Playlist\" to create a cloud playlist accessible anywhere."}
+            ${state.filterQuery ? "No playlists match your search." : "No playlists yet. Click \"+ New Playlist\" to create a cloud playlist synced across all your devices."}
           </div>
         `;
       } else {
         grid.innerHTML = filteredPlaylists.map(pl => {
           const cover = getPlaylistCoverUrl(pl);
           const isSelected = String(state.activePlaylistId) === String(pl.id);
-          const tag = pl.source === "local" ? "Local" : (pl.isPublic ? "Public" : "Private");
+          const tag = pl.source === "local" ? "Local" : "Cloud";
           return `
             <article class="yt-playlist-card ${isSelected ? "is-selected" : ""}" data-playlist-id="${escapeHTML(pl.id)}">
               <button type="button" class="yt-playlist-cover" data-pl-action="open" title="Open ${escapeHTML(pl.name)}">
@@ -1932,9 +1677,7 @@
         const delBtn = document.getElementById("yt-detail-delete");
 
         if (visEl) {
-          visEl.textContent = activePl.source === "local"
-            ? "LOCAL PLAYLIST"
-            : (activePl.isPublic ? "PUBLIC PLAYLIST" : "PRIVATE PLAYLIST");
+          visEl.textContent = activePl.source === "local" ? "LOCAL PLAYLIST" : "CLOUD PLAYLIST";
         }
         if (countEl) countEl.textContent = `${activePl.items.length} ${activePl.items.length === 1 ? "video" : "videos"}`;
         if (titleEl) titleEl.textContent = activePl.name;
@@ -2017,7 +1760,7 @@
       else if (tab === "saved") statusEl.textContent = items.length ? `${items.length} saved` : "No saved items";
       else statusEl.textContent = items.length ? `${items.length} watched` : "No watch history";
     }
-    if (clearBtn) clearBtn.hidden = items.length === 0 || (tab === "saved" && !state.user && state.localSaved.length === 0);
+    if (clearBtn) clearBtn.hidden = items.length === 0;
     if (shuffleBtn) shuffleBtn.hidden = !(tab === "queue" && items.length > 1);
 
     if (!items.length) {
@@ -2032,7 +1775,7 @@
 
     listEl.innerHTML = items.map((item, idx) => {
       const isActive = state.current && state.current.key === item.key;
-      const canRemove = tab !== "saved" || item.source === "local" || (state.user && item.userId === state.user.id);
+      const canRemove = true;
       return `
         <div class="yt-side-item ${isActive ? "is-active" : ""}" data-key="${escapeHTML(item.key)}" data-index="${idx}">
           <button type="button" class="yt-side-thumb" data-action="play" title="Play ${escapeHTML(item.title)}">
@@ -2354,12 +2097,12 @@
         if (playlistMode && state.activePlaylistId) {
           toggleTrackInPlaylist(state.activePlaylistId, item);
         } else {
-          if (state.user) {
-            const ownSaved = state.cloudSaved.find(s => s.key === key && s.userId === state.user.id);
-            if (ownSaved) toggleSaveItem(ownSaved);
-          } else {
-            state.localSaved = state.localSaved.filter(i => i.key !== key);
+          const cloudHit = state.cloudSaved.find(s => s.key === key);
+          if (cloudHit && sbClient) {
+            sbClient.from("saved_videos").delete().eq("id", cloudHit.id).then(() => {});
+            state.cloudSaved = state.cloudSaved.filter(s => s.id !== cloudHit.id);
           }
+          state.localSaved = state.localSaved.filter(i => i.key !== key);
           state.history = state.history.filter(i => i.key !== key);
           saveLocalStorage();
           rebuildMergedLists();
@@ -2410,19 +2153,21 @@
   }
 
   function scheduleNoteSave(itemKey, content) {
-    if (!sbClient || !state.user) return;
-    clearTimeout(noteSyncTimer);
-    noteSyncTimer = setTimeout(async () => {
+    if (!sbClient || !itemKey) return;
+    const prev = noteSyncTimers.get(itemKey);
+    if (prev) clearTimeout(prev);
+    const timer = setTimeout(async () => {
+      noteSyncTimers.delete(itemKey);
       if (!content.trim()) {
-        await sbClient.from("video_notes").delete().eq("user_id", state.user.id).eq("item_key", itemKey);
+        await sbClient.from("video_notes").delete().eq("item_key", itemKey);
       } else {
         await sbClient.from("video_notes").upsert({
-          user_id: state.user.id,
           item_key: itemKey,
           content
-        }, { onConflict: "user_id,item_key" });
+        }, { onConflict: "item_key" });
       }
     }, 650);
+    noteSyncTimers.set(itemKey, timer);
   }
 
   function bindEvents() {
@@ -2434,15 +2179,10 @@
     const stageInput = document.getElementById("yt-stage-input");
     const stageAddPlBtn = document.getElementById("yt-stage-add-pl");
     const resumeBtn = document.getElementById("yt-btn-resume");
-    const brandHomeLink = document.getElementById("yt-brand-home-link");
+    const cloudSyncBtn = document.getElementById("yt-btn-cloud-sync");
 
-    if (brandHomeLink) {
-      brandHomeLink.addEventListener("click", (e) => {
-        if (state.protectedViewOpen) {
-          e.preventDefault();
-          setProtectedView(false);
-        }
-      });
+    if (cloudSyncBtn) {
+      cloudSyncBtn.addEventListener("click", () => loadCloudData({ silent: false }));
     }
 
     if (omniInput) {
@@ -2591,53 +2331,6 @@
       });
     }
 
-    // Protected Route Controls
-    const protectedBtn = document.getElementById("yt-btn-protected-view");
-    const gateSignInBtn = document.getElementById("yt-gate-signin-btn");
-    const gateBackBtn = document.getElementById("yt-gate-back-btn");
-    const closeProtectedBtn = document.getElementById("yt-btn-close-protected");
-    const newPlProtectedBtn = document.getElementById("yt-btn-new-playlist-protected");
-    const importLocalBtn = document.getElementById("yt-btn-import-local");
-    const signOutProtectedBtn = document.getElementById("yt-btn-signout-protected");
-    const protectedList = document.getElementById("yt-protected-playlists-list");
-
-    if (protectedBtn) protectedBtn.addEventListener("click", () => setProtectedView(!state.protectedViewOpen));
-    if (gateSignInBtn) gateSignInBtn.addEventListener("click", () => openAuthDialog("signin"));
-    if (gateBackBtn) gateBackBtn.addEventListener("click", () => setProtectedView(false));
-    if (closeProtectedBtn) closeProtectedBtn.addEventListener("click", () => setProtectedView(false));
-    if (newPlProtectedBtn) newPlProtectedBtn.addEventListener("click", () => openPlaylistModal(null));
-    if (importLocalBtn) importLocalBtn.addEventListener("click", importLocalItemsToSupabase);
-    if (signOutProtectedBtn) {
-      signOutProtectedBtn.addEventListener("click", async () => {
-        if (sbClient) await sbClient.auth.signOut();
-      });
-    }
-
-    if (protectedList) {
-      protectedList.addEventListener("click", (e) => {
-        const btn = e.target.closest("[data-p-action]");
-        const row = e.target.closest("[data-protected-pl-id]");
-        if (!btn || !row) return;
-        const action = btn.dataset.pAction;
-        const plId = row.dataset.protectedPlId;
-        const pl = state.playlists.find(p => String(p.id) === String(plId));
-        if (!pl) return;
-
-        if (action === "play") {
-          setProtectedView(false);
-          state.activePlaylistId = pl.id;
-          playCustomPlaylist(pl.id, 0);
-        } else if (action === "toggle-public") {
-          updatePlaylistInfo(pl.id, pl.name, pl.description, !pl.isPublic);
-          showToast(pl.isPublic ? "Playlist is now Private." : "Playlist is now Public!");
-        } else if (action === "edit") {
-          openPlaylistModal(pl.id);
-        } else if (action === "delete") {
-          if (window.confirm(`Delete playlist "${pl.name}"?`)) deletePlaylist(pl.id);
-        }
-      });
-    }
-
     // Watch controls
     const prevBtn = document.getElementById("yt-btn-prev");
     const nextBtn = document.getElementById("yt-btn-next");
@@ -2720,7 +2413,7 @@
         if (!state.current) return;
         const name = quickPlInlineInput.value.trim();
         if (!name) return;
-        const created = await createPlaylist(name, "", state.current, true);
+        const created = await createPlaylist(name, "", state.current);
         quickPlInlineInput.value = "";
         if (created) {
           renderQuickPlaylistBar();
@@ -2744,12 +2437,9 @@
           });
           saveLocalStorage();
 
-          if (sbClient && state.user) {
-            const ownPlIds = state.cloudPlaylists.filter(p => p.userId === state.user.id).map(p => p.dbId);
-            if (ownPlIds.length) {
-              await sbClient.from("playlist_items").update({ title: clean }).eq("item_key", state.current.key).in("playlist_id", ownPlIds);
-            }
-            await sbClient.from("saved_videos").update({ title: clean }).eq("item_key", state.current.key).eq("user_id", state.user.id);
+          if (sbClient && state.cloudStatus !== "offline") {
+            await sbClient.from("playlist_items").update({ title: clean }).eq("item_key", state.current.key);
+            await sbClient.from("saved_videos").update({ title: clean }).eq("item_key", state.current.key);
           }
 
           renderNowPlayingMeta();
@@ -2779,7 +2469,18 @@
     if (copyTimeBtn) copyTimeBtn.addEventListener("click", () => copyShare(true));
 
     const dismissError = document.getElementById("yt-error-dismiss");
+    const switchEmbedError = document.getElementById("yt-error-switch-embed");
     if (dismissError) dismissError.addEventListener("click", hideErrorOverlay);
+    if (switchEmbedError) {
+      switchEmbedError.addEventListener("click", () => {
+        state.embedMode = state.embedMode === "nocookie" ? "standard" : "nocookie";
+        saveLocalStorage();
+        syncModeButtons();
+        hideErrorOverlay();
+        showToast(state.embedMode === "nocookie" ? "Switched to No-Cookie embed." : "Switched to Standard embed.");
+        if (state.current) playItem(state.current, { autoplay: true, recordHistory: false });
+      });
+    }
 
     // Video Notes & Timestamps
     const notesToggle = document.getElementById("yt-notes-toggle");
@@ -2940,12 +2641,23 @@
 
     const clearSideBtn = document.getElementById("yt-btn-clear-side");
     if (clearSideBtn) {
-      clearSideBtn.addEventListener("click", () => {
+      clearSideBtn.addEventListener("click", async () => {
         const label = state.activeSideTab === "queue" ? "Up Next Queue" : state.activeSideTab === "saved" ? "Saved Library" : "Watch History";
         if (!window.confirm(`Clear all items in ${label}?`)) return;
         if (state.activeSideTab === "queue") state.queue = [];
         else if (state.activeSideTab === "history") state.history = [];
-        else if (state.activeSideTab === "saved" && !state.user) state.localSaved = [];
+        else if (state.activeSideTab === "saved") {
+          const ids = state.cloudSaved.map(s => s.id).filter(Boolean);
+          if (sbClient && ids.length) {
+            const { error } = await sbClient.from("saved_videos").delete().in("id", ids);
+            if (error) {
+              showToast(`Could not clear saved library: ${error.message}`);
+              return;
+            }
+          }
+          state.cloudSaved = [];
+          state.localSaved = [];
+        }
         saveLocalStorage();
         rebuildMergedLists();
         renderNowPlayingMeta();
@@ -3112,7 +2824,6 @@
     const plForm = document.getElementById("yt-playlist-form");
     const plNameInput = document.getElementById("yt-playlist-name");
     const plDescInput = document.getElementById("yt-playlist-desc");
-    const plPubInput = document.getElementById("yt-playlist-public");
 
     if (plClose && plDialog) plClose.addEventListener("click", () => plDialog.close());
     if (plCancel && plDialog) plCancel.addEventListener("click", () => plDialog.close());
@@ -3122,13 +2833,12 @@
         e.preventDefault();
         const name = plNameInput ? plNameInput.value.trim() : "";
         const desc = plDescInput ? plDescInput.value.trim() : "";
-        const isPub = plPubInput ? plPubInput.checked : true;
         if (!name) return;
         if (state.editingPlaylistId) {
-          const ok = await updatePlaylistInfo(state.editingPlaylistId, name, desc, isPub);
+          const ok = await updatePlaylistInfo(state.editingPlaylistId, name, desc);
           if (ok) showToast("Playlist updated!");
         } else {
-          const created = await createPlaylist(name, desc, null, isPub);
+          const created = await createPlaylist(name, desc, null);
           if (created) {
             showToast(created.source === "cloud" ? `Playlist "${created.name}" created in Supabase!` : `Playlist "${created.name}" created locally!`);
           }
@@ -3164,130 +2874,12 @@
         e.preventDefault();
         const name = quickPlName.value.trim();
         if (!name) return;
-        const created = await createPlaylist(name, "", state.saveToPlItem, true);
+        const created = await createPlaylist(name, "", state.saveToPlItem);
         quickPlName.value = "";
         if (created) {
           renderSaveToPlaylistModal();
           showToast(`Created "${created.name}" and added video!`);
         }
-      });
-    }
-
-    // Supabase Auth Modal
-    const authDialog = document.getElementById("yt-auth-dialog");
-    const authBtn = document.getElementById("yt-btn-auth");
-    const authClose = document.getElementById("yt-auth-close");
-    const authCancel = document.getElementById("yt-auth-cancel");
-    const authForm = document.getElementById("yt-auth-form");
-    const authEmail = document.getElementById("yt-auth-email");
-    const authPassword = document.getElementById("yt-auth-password");
-    const authOtp = document.getElementById("yt-auth-otp");
-    const authVerifyOtpBtn = document.getElementById("yt-auth-verify-otp-btn");
-    const authOpenLib = document.getElementById("yt-auth-open-library");
-    const authImportLocal = document.getElementById("yt-auth-import-local");
-    const authSignOut = document.getElementById("yt-auth-signout");
-
-    if (authBtn) authBtn.addEventListener("click", () => openAuthDialog("signin"));
-    if (authClose && authDialog) authClose.addEventListener("click", () => authDialog.close());
-    if (authCancel && authDialog) authDialog.addEventListener("click", () => authDialog.close());
-    if (authDialog) authDialog.addEventListener("click", (e) => { if (e.target === authDialog) authDialog.close(); });
-
-    document.querySelectorAll(".yt-auth-tab").forEach(tab => {
-      tab.addEventListener("click", () => setAuthMode(tab.dataset.authMode || "signin"));
-    });
-
-    if (authForm) {
-      authForm.addEventListener("submit", async (e) => {
-        e.preventDefault();
-        if (!sbClient) {
-          setAuthMessage("Supabase client could not load. Check your network connection.", "error");
-          return;
-        }
-        const email = authEmail ? authEmail.value.trim() : "";
-        const password = authPassword ? authPassword.value : "";
-        if (!email) return;
-
-        setAuthMessage("Working...", "");
-
-        if (state.authMode === "otp") {
-          const { error } = await sbClient.auth.signInWithOtp({
-            email,
-            options: { emailRedirectTo: getBaseHubUrl() }
-          });
-          if (error) {
-            setAuthMessage(error.message, "error");
-            return;
-          }
-          setAuthMessage("Check your email for a login link or 6-digit code.", "ok");
-          return;
-        }
-
-        if (state.authMode === "signup") {
-          const { data, error } = await sbClient.auth.signUp({
-            email,
-            password,
-            options: { emailRedirectTo: getBaseHubUrl() }
-          });
-          if (error) {
-            setAuthMessage(error.message, "error");
-            return;
-          }
-          if (data.session) {
-            setAuthMessage("Account created and signed in!", "ok");
-            if (authDialog && authDialog.open) authDialog.close();
-          } else {
-            setAuthMessage("Account created! Please check your email inbox to confirm before signing in.", "ok");
-          }
-          return;
-        }
-
-        const { error } = await sbClient.auth.signInWithPassword({ email, password });
-        if (error) {
-          setAuthMessage(error.message, "error");
-          return;
-        }
-        setAuthMessage("Signed in!", "ok");
-        if (authDialog && authDialog.open) authDialog.close();
-      });
-    }
-
-    if (authVerifyOtpBtn) {
-      authVerifyOtpBtn.addEventListener("click", async () => {
-        if (!sbClient) return;
-        const email = authEmail ? authEmail.value.trim() : "";
-        const token = authOtp ? authOtp.value.trim() : "";
-        if (!email || !token) {
-          setAuthMessage("Enter your email and the 6-digit code from your inbox.", "error");
-          return;
-        }
-        const { error } = await sbClient.auth.verifyOtp({ email, token, type: "email" });
-        if (error) {
-          setAuthMessage(error.message, "error");
-          return;
-        }
-        if (authDialog && authDialog.open) authDialog.close();
-      });
-    }
-
-    if (authOpenLib) {
-      authOpenLib.addEventListener("click", () => {
-        if (authDialog && authDialog.open) authDialog.close();
-        setProtectedView(true);
-      });
-    }
-
-    if (authImportLocal) {
-      authImportLocal.addEventListener("click", async () => {
-        await importLocalItemsToSupabase();
-        updateAuthDialogView();
-      });
-    }
-
-    if (authSignOut) {
-      authSignOut.addEventListener("click", async () => {
-        if (sbClient) await sbClient.auth.signOut();
-        if (authDialog && authDialog.open) authDialog.close();
-        showToast("Signed out.");
       });
     }
 
@@ -3396,14 +2988,15 @@
             });
           }
           saveLocalStorage();
-          if (state.user) {
-            await importLocalItemsToSupabase();
+          if (sbClient && state.cloudStatus !== "offline") {
+            await loadCloudData({ silent: true });
+            showToast("Imported and synced to Supabase Cloud!");
           } else {
             rebuildMergedLists();
             renderNowPlayingMeta();
             renderNotesSection();
             renderAllLists();
-            showToast("Imported locally! Sign In to sync to Supabase.");
+            showToast("Imported locally!");
           }
         } catch (err) {
           showToast("Could not import JSON file.");
@@ -3436,7 +3029,7 @@
         if (shortcutsDialog) shortcutsDialog.showModal();
         return;
       }
-      if (!state.current || state.protectedViewOpen) return;
+      if (!state.current) return;
 
       if (key === "t" || key === "T") {
         e.preventDefault();
@@ -3479,7 +3072,7 @@
     });
   }
 
-  async function initFromQueryParamsAndAuth() {
+  async function initFromQueryParamsAndCloud() {
     const params = new URLSearchParams(window.location.search);
     const v = params.get("v") || "";
     const list = params.get("list") || "";
@@ -3537,35 +3130,14 @@
     }
 
     if (sbClient) {
-      try {
-        const { data } = await sbClient.auth.getUser();
-        state.user = (data && data.user) ? data.user : null;
-      } catch (e) {
-        state.user = null;
-      }
-
-      sbClient.auth.onAuthStateChange((_event, session) => {
-        setTimeout(() => {
-          const nextUser = session && session.user ? session.user : null;
-          const prevId = state.user ? state.user.id : null;
-          const nextId = nextUser ? nextUser.id : null;
-          state.user = nextUser;
-          updateAuthAndCloudUI();
-          if (prevId !== nextId) {
-            loadCloudData({ silent: true });
-          } else if (state.protectedViewOpen) {
-            renderProtectedView();
-          }
-        }, 0);
-      });
-
       await loadCloudData({ silent: true });
     } else {
-      updateAuthAndCloudUI();
+      updateCloudUI();
     }
 
     if (viewParam === "library" || window.location.hash === "#library") {
-      await setProtectedView(true, { updateHistory: false });
+      const strip = document.getElementById("yt-playlists-strip");
+      if (strip) strip.scrollIntoView({ behavior: "smooth", block: "start" });
     }
 
     if (plParam && state.playlists.some(p => String(p.id) === String(plParam))) {
@@ -3599,10 +3171,10 @@
     loadLocalStorage();
     initSupabaseClient();
     syncModeButtons();
-    updateAuthAndCloudUI();
+    updateCloudUI();
     bindEvents();
     renderAllLists();
-    initFromQueryParamsAndAuth();
+    initFromQueryParamsAndCloud();
   }
 
   document.addEventListener("DOMContentLoaded", init);
