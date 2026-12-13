@@ -167,13 +167,23 @@ textarea:focus-visible {
   border-color: var(--yt-border);
 }
 
-/* Search / Paste URL Omnibar */
+/* Unified Seamless Search Pill */
 .yt-search-form {
   display: flex;
   align-items: center;
   flex: 1;
-  max-width: 520px;
+  max-width: 480px;
   height: 36px;
+  background: var(--yt-surface);
+  border: 1px solid var(--yt-border);
+  border-radius: 999px;
+  padding: 0 4px 0 2px;
+  transition: border-color 0.16s ease, background-color 0.16s ease;
+}
+
+.yt-search-form:focus-within {
+  border-color: var(--yt-border-strong);
+  background: var(--yt-surface-2);
 }
 
 .yt-search-input-wrap {
@@ -187,14 +197,11 @@ textarea:focus-visible {
 .yt-search-input {
   width: 100%;
   height: 100%;
-  padding: 0 34px 0 15px;
-  background: var(--yt-surface);
-  border: 1px solid var(--yt-border);
-  border-right: none;
-  border-radius: 999px 0 0 999px;
+  padding: 0 32px 0 14px;
+  background: transparent;
+  border: none;
   font-size: 13.5px;
   color: var(--yt-text);
-  transition: border-color 0.15s ease, background-color 0.15s ease;
 }
 
 .yt-search-input::placeholder {
@@ -203,17 +210,15 @@ textarea:focus-visible {
 
 .yt-search-input:focus {
   outline: none;
-  border-color: var(--yt-border-strong);
-  background: var(--yt-surface-2);
 }
 
 .yt-clear-btn {
   position: absolute;
-  right: 8px;
+  right: 6px;
   background: transparent;
   border: none;
   color: var(--yt-text-muted);
-  font-size: 18px;
+  font-size: 17px;
   line-height: 1;
   width: 22px;
   height: 22px;
@@ -234,11 +239,12 @@ textarea:focus-visible {
 }
 
 .yt-search-submit {
-  height: 100%;
-  padding: 0 16px;
-  background: var(--yt-surface);
-  border: 1px solid var(--yt-border);
-  border-radius: 0 999px 999px 0;
+  width: 30px;
+  height: 30px;
+  padding: 0;
+  background: transparent;
+  border: none;
+  border-radius: 50%;
   cursor: pointer;
   display: inline-flex;
   align-items: center;
@@ -248,7 +254,7 @@ textarea:focus-visible {
 }
 
 .yt-search-submit:hover {
-  background: var(--yt-surface-2);
+  background: var(--yt-surface-hover);
   color: var(--yt-text);
 }
 
@@ -325,20 +331,20 @@ textarea:focus-visible {
   height: 32px;
   border-radius: 50%;
   background: transparent;
-  border: 1px solid var(--yt-border);
+  border: 1px solid transparent;
   color: var(--yt-text-muted);
   cursor: pointer;
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  font-size: 14px;
+  font-size: 15px;
   transition: background-color 0.15s ease, color 0.15s ease, border-color 0.15s ease;
 }
 
 .yt-icon-btn:hover {
   background: var(--yt-surface-2);
   color: var(--yt-text);
-  border-color: var(--yt-border-strong);
+  border-color: var(--yt-border);
 }
 
 /* Main Workspace Layout */
@@ -422,7 +428,7 @@ textarea:focus-visible {
   justify-content: center;
   text-align: center;
   padding: 24px;
-  background: radial-gradient(ellipse at top, rgba(225, 29, 72, 0.06), transparent 62%), var(--yt-surface);
+  background: radial-gradient(circle at 50% 45%, rgba(255, 255, 255, 0.03), transparent 58%), var(--yt-surface);
   z-index: 2;
 }
 
@@ -431,22 +437,25 @@ textarea:focus-visible {
 }
 
 .yt-empty-icon-btn {
-  width: 60px;
-  height: 44px;
-  border-radius: 14px;
-  background: rgba(225, 29, 72, 0.14);
-  border: 1px solid rgba(225, 29, 72, 0.28);
-  color: var(--yt-brand-red);
+  width: 64px;
+  height: 64px;
+  border-radius: 50%;
+  background: var(--yt-surface-2);
+  border: 1px solid var(--yt-border-strong);
+  color: var(--yt-text);
   display: inline-flex;
   align-items: center;
   justify-content: center;
   cursor: pointer;
-  transition: transform 0.16s ease, background-color 0.16s ease;
+  box-shadow: var(--yt-shadow-sm);
+  transition: transform 0.18s ease, background-color 0.18s ease, border-color 0.18s ease, color 0.18s ease;
 }
 
 .yt-empty-icon-btn:hover {
   transform: scale(1.06);
-  background: rgba(225, 29, 72, 0.2);
+  background: var(--yt-btn-solid-bg);
+  color: var(--yt-btn-solid-fg);
+  border-color: transparent;
 }
 
 .yt-resume-card {
@@ -617,14 +626,11 @@ textarea:focus-visible {
 
 .yt-quick-pl-bar {
   margin-top: 14px;
-  padding: 8px 12px;
-  border-radius: 12px;
-  background: var(--yt-surface);
-  border: 1px solid var(--yt-border);
+  padding: 2px 0;
   display: flex;
   align-items: center;
   flex-wrap: wrap;
-  gap: 8px;
+  gap: 6px;
 }
 
 .yt-quick-pl-label {
@@ -677,15 +683,23 @@ textarea:focus-visible {
 }
 
 .yt-quick-pl-inline-form input {
-  width: 148px;
+  width: 126px;
   max-width: 100%;
   height: 27px;
   padding: 0 10px;
   border-radius: 999px;
-  border: 1px solid var(--yt-border);
-  background: var(--yt-bg);
+  border: 1px solid transparent;
+  background: var(--yt-surface);
   color: var(--yt-text);
   font-size: 12px;
+  transition: border-color 0.14s ease, background-color 0.14s ease, width 0.18s ease;
+}
+
+.yt-quick-pl-inline-form input:focus {
+  outline: none;
+  width: 165px;
+  border-color: var(--yt-border-strong);
+  background: var(--yt-surface-2);
 }
 
 .yt-watch-controls {
@@ -916,31 +930,41 @@ textarea:focus-visible {
 
 /* Playlists Strip & Detail */
 .yt-playlists-strip {
-  margin-top: 22px;
+  margin-top: 24px;
 }
 
 .yt-playlists-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
-  gap: 14px;
+  grid-template-columns: repeat(auto-fill, minmax(216px, 1fr));
+  gap: 18px;
 }
 
 .yt-playlist-card {
-  background: var(--yt-surface);
-  border: 1px solid var(--yt-border);
-  border-radius: 12px;
-  overflow: hidden;
+  position: relative;
+  padding-top: 5px;
+  background: transparent;
+  border: none;
   display: flex;
   flex-direction: column;
-  transition: border-color 0.15s ease, background-color 0.15s ease;
 }
 
-.yt-playlist-card:hover {
-  border-color: var(--yt-border-strong);
+.yt-playlist-card::before {
+  content: "";
+  position: absolute;
+  top: 0;
+  left: 10px;
+  right: 10px;
+  height: 10px;
+  border-radius: 8px 8px 0 0;
+  background: var(--yt-surface-2);
+  border: 1px solid var(--yt-border);
+  border-bottom: none;
+  pointer-events: none;
+  transition: background-color 0.16s ease;
 }
 
-.yt-playlist-card.is-selected {
-  border-color: var(--yt-text-muted);
+.yt-playlist-card.is-selected::before {
+  background: var(--yt-border-strong);
 }
 
 .yt-playlist-cover {
@@ -948,10 +972,20 @@ textarea:focus-visible {
   width: 100%;
   aspect-ratio: 16 / 9;
   padding: 0;
-  border: none;
-  background: var(--yt-surface-2);
+  border: 1px solid var(--yt-border);
+  border-radius: 12px;
+  background: var(--yt-surface);
   cursor: pointer;
   overflow: hidden;
+  transition: border-color 0.16s ease, box-shadow 0.16s ease;
+}
+
+.yt-playlist-card.is-selected .yt-playlist-cover {
+  border-color: var(--yt-text-muted);
+}
+
+.yt-playlist-card:hover .yt-playlist-cover {
+  border-color: var(--yt-border-strong);
 }
 
 .yt-playlist-cover img {
@@ -959,7 +993,7 @@ textarea:focus-visible {
   height: 100%;
   object-fit: cover;
   display: block;
-  transition: transform 0.25s ease;
+  transition: transform 0.28s ease;
 }
 
 .yt-playlist-card:hover .yt-playlist-cover img {
@@ -981,10 +1015,10 @@ textarea:focus-visible {
 }
 
 .yt-playlist-card-body {
-  padding: 11px 12px 12px;
+  padding: 9px 2px 0;
   display: flex;
   flex-direction: column;
-  gap: 4px;
+  gap: 3px;
   flex: 1;
 }
 
@@ -1105,15 +1139,14 @@ textarea:focus-visible {
 
 .yt-video-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(230px, 1fr));
-  gap: 14px;
+  grid-template-columns: repeat(auto-fill, minmax(224px, 1fr));
+  gap: 18px;
 }
 
 .yt-grid-empty {
   grid-column: 1 / -1;
-  padding: 32px 20px;
+  padding: 28px 16px;
   text-align: center;
-  border: 1px dashed var(--yt-border);
   border-radius: 12px;
   background: var(--yt-surface);
   color: var(--yt-text-muted);
@@ -1123,19 +1156,8 @@ textarea:focus-visible {
 .yt-video-card {
   display: flex;
   flex-direction: column;
-  background: var(--yt-surface);
-  border: 1px solid var(--yt-border);
-  border-radius: 12px;
-  overflow: hidden;
-  transition: border-color 0.15s ease;
-}
-
-.yt-video-card:hover {
-  border-color: var(--yt-border-strong);
-}
-
-.yt-video-card.is-playing {
-  border-color: var(--yt-brand-red);
+  background: transparent;
+  border: none;
 }
 
 .yt-thumb-btn {
@@ -1144,10 +1166,21 @@ textarea:focus-visible {
   width: 100%;
   aspect-ratio: 16 / 9;
   padding: 0;
-  border: none;
+  border: 1px solid var(--yt-border);
+  border-radius: 12px;
   background: #000000;
   cursor: pointer;
   overflow: hidden;
+  transition: border-color 0.16s ease, box-shadow 0.16s ease;
+}
+
+.yt-video-card:hover .yt-thumb-btn {
+  border-color: var(--yt-border-strong);
+}
+
+.yt-video-card.is-playing .yt-thumb-btn {
+  border-color: var(--yt-brand-red);
+  box-shadow: 0 0 0 1px rgba(225, 29, 72, 0.35);
 }
 
 .yt-thumb-btn img {
@@ -1155,7 +1188,7 @@ textarea:focus-visible {
   height: 100%;
   object-fit: cover;
   display: block;
-  transition: transform 0.25s ease;
+  transition: transform 0.28s ease;
 }
 
 .yt-video-card:hover .yt-thumb-btn img {
@@ -1190,11 +1223,11 @@ textarea:focus-visible {
 }
 
 .yt-card-body {
-  padding: 11px 12px 12px;
+  padding: 9px 2px 0;
   display: flex;
   flex-direction: column;
   flex: 1;
-  gap: 5px;
+  gap: 4px;
 }
 
 .yt-card-title {
@@ -1219,11 +1252,19 @@ textarea:focus-visible {
 
 .yt-card-actions {
   margin-top: auto;
-  padding-top: 4px;
+  padding-top: 2px;
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 4px;
+  opacity: 0.65;
+  transition: opacity 0.15s ease;
+}
+
+.yt-video-card:hover .yt-card-actions,
+.yt-playlist-card:hover .yt-card-actions,
+.yt-card-actions:focus-within {
+  opacity: 1;
 }
 
 .yt-card-action-group {
@@ -1324,7 +1365,7 @@ textarea:focus-visible {
 .yt-side-tab.is-active {
   color: var(--yt-text);
   font-weight: 600;
-  border-bottom-color: var(--yt-brand-red);
+  border-bottom-color: var(--yt-text);
 }
 
 .yt-count-badge {
@@ -1784,12 +1825,12 @@ textarea:focus-visible {
 
   .yt-search-input {
     padding-left: 12px;
-    padding-right: 30px;
+    padding-right: 28px;
     font-size: 13px;
   }
 
-  .yt-search-submit {
-    padding: 0 12px;
+  .yt-card-actions {
+    opacity: 0.85;
   }
 }
 
