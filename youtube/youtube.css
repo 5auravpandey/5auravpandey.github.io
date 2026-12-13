@@ -289,6 +289,43 @@ input:focus-visible {
   color: var(--yt-blue);
 }
 
+.yt-cloud-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--yt-text-muted);
+  flex-shrink: 0;
+}
+
+.yt-cloud-pill.is-synced .yt-cloud-dot {
+  background: #22c55e;
+  box-shadow: 0 0 8px rgba(34, 197, 94, 0.5);
+}
+
+.yt-cloud-pill.is-syncing .yt-cloud-dot {
+  background: #f59e0b;
+}
+
+.yt-cloud-pill.is-error .yt-cloud-dot {
+  background: #ef4444;
+}
+
+.yt-cloud-badge {
+  font-family: var(--yt-mono);
+  font-size: 11px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: var(--yt-surface-2);
+  border: 1px solid var(--yt-border);
+  color: var(--yt-text-muted);
+}
+
+.yt-cloud-badge.is-synced {
+  color: #22c55e;
+  border-color: rgba(34, 197, 94, 0.4);
+  background: rgba(34, 197, 94, 0.1);
+}
+
 .yt-icon-btn {
   width: 34px;
   height: 34px;
@@ -809,6 +846,122 @@ input:focus-visible {
   color: var(--yt-text-muted);
 }
 
+/* Custom Playlists Strip & Detail */
+.yt-playlists-strip {
+  margin-top: 20px;
+}
+
+.yt-playlists-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
+  gap: 14px;
+}
+
+.yt-playlist-card {
+  background: var(--yt-surface);
+  border: 1px solid var(--yt-border);
+  border-radius: 12px;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+  transition: transform 0.15s ease, border-color 0.15s ease;
+}
+
+.yt-playlist-card:hover {
+  transform: translateY(-2px);
+  border-color: rgba(128, 128, 128, 0.45);
+}
+
+.yt-playlist-card.is-selected {
+  border-color: var(--yt-blue);
+}
+
+.yt-playlist-cover {
+  position: relative;
+  width: 100%;
+  aspect-ratio: 16 / 9;
+  padding: 0;
+  border: none;
+  background: #141418;
+  cursor: pointer;
+  overflow: hidden;
+}
+
+.yt-playlist-cover img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+
+.yt-playlist-overlay {
+  position: absolute;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  width: 40%;
+  background: rgba(0, 0, 0, 0.76);
+  color: #ffffff;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 2px;
+  font-family: var(--yt-mono);
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.yt-playlist-card-body {
+  padding: 10px 12px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  flex: 1;
+}
+
+.yt-playlist-detail {
+  margin-top: 20px;
+  padding: 16px;
+  border-radius: 12px;
+  background: var(--yt-surface);
+  border: 1px solid var(--yt-border);
+}
+
+.yt-playlist-detail[hidden] {
+  display: none;
+}
+
+.yt-playlist-detail-header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 14px;
+  flex-wrap: wrap;
+  margin-bottom: 14px;
+  padding-bottom: 12px;
+  border-bottom: 1px solid var(--yt-border);
+}
+
+.yt-detail-title {
+  margin: 4px 0 4px;
+  font-size: 18px;
+  font-weight: 700;
+}
+
+.yt-detail-desc {
+  margin: 0;
+  font-size: 13px;
+  color: var(--yt-text-muted);
+}
+
+.yt-detail-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
 /* Browse Grid */
 .yt-browse-section {
   margin-top: 22px;
@@ -1025,6 +1178,10 @@ input:focus-visible {
   border-bottom: 1px solid var(--yt-border);
 }
 
+.yt-sidebar-tabs.yt-sidebar-tabs-4 {
+  grid-template-columns: repeat(4, 1fr);
+}
+
 .yt-side-tab {
   background: transparent;
   border: none;
@@ -1230,6 +1387,137 @@ input:focus-visible {
   box-shadow: var(--yt-shadow);
 }
 
+.yt-dialog.yt-dialog-wide {
+  width: min(620px, calc(100vw - 24px));
+}
+
+.yt-select-input {
+  height: 38px;
+  padding: 0 12px;
+  border-radius: 8px;
+  border: 1px solid var(--yt-border);
+  background: var(--yt-bg);
+  color: var(--yt-text);
+  font-size: 13.5px;
+}
+
+.yt-save-target-title {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--yt-text-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.yt-checklist {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-height: 220px;
+  overflow-y: auto;
+}
+
+.yt-check-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: var(--yt-surface-2);
+  border: 1px solid var(--yt-border);
+  cursor: pointer;
+  font-size: 13px;
+}
+
+.yt-check-item-left {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.yt-inline-create-form {
+  display: flex;
+  gap: 8px;
+  margin-top: 4px;
+}
+
+.yt-inline-create-form input {
+  flex: 1;
+  min-width: 0;
+  height: 34px;
+  padding: 0 10px;
+  border-radius: 8px;
+  border: 1px solid var(--yt-border);
+  background: var(--yt-bg);
+  color: var(--yt-text);
+  font-size: 13px;
+}
+
+.yt-cloud-status-box {
+  padding: 10px 12px;
+  border-radius: 8px;
+  background: var(--yt-surface-2);
+  border: 1px solid var(--yt-border);
+  font-size: 12.5px;
+  line-height: 1.45;
+}
+
+.yt-cloud-two-col {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.yt-cloud-toggles {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.yt-check-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12.5px;
+  cursor: pointer;
+}
+
+.yt-cloud-actions-row {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.yt-cloud-help {
+  border-top: 1px solid var(--yt-border);
+  padding-top: 10px;
+  font-size: 12.5px;
+  color: var(--yt-text-muted);
+}
+
+.yt-cloud-help summary {
+  cursor: pointer;
+  font-weight: 600;
+  color: var(--yt-text);
+}
+
+.yt-cloud-help ol {
+  margin: 8px 0 0;
+  padding-left: 18px;
+  line-height: 1.55;
+}
+
+.yt-cloud-help code {
+  font-family: var(--yt-mono);
+  font-size: 11px;
+  background: var(--yt-surface-2);
+  padding: 1px 4px;
+  border-radius: 4px;
+}
+
 .yt-dialog::backdrop {
   background: rgba(0, 0, 0, 0.7);
 }
@@ -1415,8 +1703,13 @@ input:focus-visible {
   }
 
   .yt-brand-home,
-  #yt-btn-shortcuts {
+  #yt-btn-shortcuts,
+  #yt-cloud-label {
     display: none;
+  }
+
+  .yt-cloud-two-col {
+    grid-template-columns: 1fr;
   }
 
   #yt-btn-embed-mode {

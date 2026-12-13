@@ -4,11 +4,11 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <title>YouTube — sauravpandey.me</title>
-  <meta name="description" content="Watch YouTube videos and playlists cleanly on sauravpandey.me/youtube with queue, saved library, timestamped notes, keyboard shortcuts, and optional YouTube search.">
+  <meta name="description" content="Watch YouTube videos and playlists cleanly on sauravpandey.me/youtube with custom playlists, cross-device GitHub Gist library sync, timestamped notes, and keyboard shortcuts.">
   <meta name="theme-color" content="#0f0f0f" id="yt-meta-theme-color">
 
   <!-- Security Hardening Headers -->
-  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://www.youtube.com https://s.ytimg.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com data:; img-src 'self' data: https://i.ytimg.com https://img.youtube.com; frame-src 'self' https://www.youtube.com https://www.youtube-nocookie.com; connect-src 'self' https://www.googleapis.com; base-uri 'self'; form-action 'self';">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://www.youtube.com https://s.ytimg.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com data:; img-src 'self' data: https://i.ytimg.com https://img.youtube.com; frame-src 'self' https://www.youtube.com https://www.youtube-nocookie.com; connect-src 'self' https://www.googleapis.com https://api.github.com https://gist.githubusercontent.com; base-uri 'self'; form-action 'self';">
   <meta name="referrer" content="strict-origin-when-cross-origin">
   <meta http-equiv="X-Content-Type-Options" content="nosniff">
 
@@ -21,7 +21,7 @@
   <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500&family=Inter:wght@400;500;600;700&display=swap">
 
   <!-- Styles -->
-  <link rel="stylesheet" href="/youtube/youtube.css?v=20261213_v2">
+  <link rel="stylesheet" href="/youtube/youtube.css?v=20261213_v3">
 </head>
 <body>
   <!-- YouTube-Style Top Sticky Bar -->
@@ -64,6 +64,10 @@
       <button type="button" id="yt-btn-quick-add" class="yt-icon-pill" title="Add video or playlist URL to queue or library">
         <span>+ Add</span>
       </button>
+      <button type="button" id="yt-btn-cloud" class="yt-icon-pill yt-cloud-pill" title="Cloud Sync &amp; Cross-Device Playlists (GitHub Gist)">
+        <span class="yt-cloud-dot" id="yt-cloud-dot" aria-hidden="true"></span>
+        <span id="yt-cloud-label">Cloud Sync</span>
+      </button>
       <button type="button" id="yt-btn-embed-mode" class="yt-icon-pill" title="Switch between Standard YouTube embed and Privacy-Enhanced (nocookie) embed" aria-pressed="false">
         <span id="yt-embed-mode-label">Standard</span>
       </button>
@@ -101,7 +105,7 @@
           </div>
           <h1>Watch YouTube on sauravpandey.me</h1>
           <p>
-            Paste any YouTube video, Shorts, Live stream, or Playlist link to watch distraction-free—with Up Next queue, timestamped notes, keyboard shortcuts, and watch history.
+            Paste any YouTube video, Shorts, Live stream, or Playlist link—or pick from the public playlists &amp; library synced across your devices.
           </p>
           <div class="yt-supported-formats">
             <code>youtube.com/watch?v=...</code>
@@ -180,7 +184,8 @@
             <button type="button" id="yt-btn-fullscreen" class="yt-chip-btn" title="Fullscreen (F)">Fullscreen</button>
           </div>
           <div class="yt-control-group">
-            <button type="button" id="yt-btn-save" class="yt-chip-btn" title="Save to your local Library">&#9734; Save</button>
+            <button type="button" id="yt-btn-save" class="yt-chip-btn" title="Save to your Library">&#9734; Save</button>
+            <button type="button" id="yt-btn-add-to-playlist" class="yt-chip-btn" title="Add to a custom playlist">+ Playlist</button>
             <button type="button" id="yt-btn-enqueue-current" class="yt-chip-btn" title="Add to Up Next Queue">+ Queue</button>
             <button type="button" id="yt-btn-rename" class="yt-chip-btn" title="Rename saved title">Rename</button>
             <button type="button" id="yt-btn-copy-link" class="yt-chip-btn" title="Copy shareable sauravpandey.me/youtube link">Share</button>
@@ -189,7 +194,7 @@
           </div>
         </div>
 
-        <!-- Expandable Video Notes & Timestamped Bookmarks (like YouTube Description Box) -->
+        <!-- Expandable Video Notes & Timestamped Bookmarks -->
         <div class="yt-notes-box" id="yt-notes-box">
           <div class="yt-notes-header">
             <button type="button" id="yt-notes-toggle" class="yt-notes-toggle" aria-expanded="false">
@@ -225,7 +230,7 @@
       <!-- External Search Helper Banner (shown when typing text without API key) -->
       <div class="yt-search-helper" id="yt-search-helper" hidden>
         <div class="yt-search-helper-text">
-          Filtering your local Library &amp; History for <strong id="yt-search-query-label"></strong>.
+          Filtering your Library, Playlists &amp; History for <strong id="yt-search-query-label"></strong>.
           <span class="yt-muted">Add a YouTube API key in &#9881; Settings for in-page results, or open YouTube search:</span>
         </div>
         <div style="display: flex; gap: 8px; flex-wrap: wrap;">
@@ -236,6 +241,46 @@
         </div>
       </div>
 
+      <!-- Custom Playlists Strip (Quick Cards) -->
+      <section class="yt-playlists-strip" id="yt-playlists-strip" aria-label="Custom Playlists">
+        <div class="yt-section-bar">
+          <div style="display: flex; align-items: center; gap: 10px; flex-wrap: wrap;">
+            <h2 class="yt-section-heading">Playlists</h2>
+            <span class="yt-cloud-badge" id="yt-cloud-banner-badge">Local Browser</span>
+          </div>
+          <div style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap;">
+            <button type="button" id="yt-btn-refresh-cloud" class="yt-mini-btn" title="Refresh public library &amp; playlists from GitHub Gist">&#8635; Sync</button>
+            <button type="button" id="yt-btn-new-playlist-main" class="yt-btn-secondary yt-btn-sm">+ New Playlist</button>
+          </div>
+        </div>
+        <div class="yt-playlists-grid" id="yt-playlists-grid">
+          <!-- Populated by youtube.js -->
+        </div>
+      </section>
+
+      <!-- Active Playlist Detail View (shown when inspecting a playlist) -->
+      <section class="yt-playlist-detail" id="yt-playlist-detail" hidden aria-label="Selected Playlist Tracks">
+        <div class="yt-playlist-detail-header">
+          <div>
+            <div class="yt-watch-badges">
+              <span class="yt-kind-badge">CUSTOM PLAYLIST</span>
+              <span class="yt-id-badge" id="yt-detail-count">0 videos</span>
+            </div>
+            <h3 class="yt-detail-title" id="yt-detail-title">Playlist</h3>
+            <p class="yt-detail-desc" id="yt-detail-desc"></p>
+          </div>
+          <div class="yt-detail-actions">
+            <button type="button" id="yt-detail-play-all" class="yt-btn-primary yt-btn-sm">&#9654; Play All</button>
+            <button type="button" id="yt-detail-queue-all" class="yt-btn-secondary yt-btn-sm">+ Queue All</button>
+            <button type="button" id="yt-detail-share" class="yt-btn-secondary yt-btn-sm">Share Link</button>
+            <button type="button" id="yt-detail-edit" class="yt-btn-secondary yt-btn-sm">Edit</button>
+            <button type="button" id="yt-detail-delete" class="yt-btn-secondary yt-btn-sm yt-danger-text">Delete</button>
+            <button type="button" id="yt-detail-close" class="yt-mini-btn" aria-label="Close playlist view">&times;</button>
+          </div>
+        </div>
+        <div class="yt-video-grid" id="yt-detail-tracks-grid"></div>
+      </section>
+
       <!-- Library & Browse Grid Section -->
       <section class="yt-browse-section" aria-label="Saved Videos and History Grid">
         <div class="yt-browse-header">
@@ -243,12 +288,12 @@
             <button type="button" class="yt-pill is-active" data-tab="all" role="tab" aria-selected="true">All</button>
             <button type="button" class="yt-pill" data-tab="saved" role="tab" aria-selected="false">Saved Library</button>
             <button type="button" class="yt-pill" data-tab="videos" role="tab" aria-selected="false">Videos</button>
-            <button type="button" class="yt-pill" data-tab="playlists" role="tab" aria-selected="false">Playlists</button>
+            <button type="button" class="yt-pill" data-tab="playlists" role="tab" aria-selected="false">YouTube Playlists</button>
             <button type="button" class="yt-pill" data-tab="history" role="tab" aria-selected="false">Watch History</button>
           </div>
           <div class="yt-browse-tools">
-            <button type="button" id="yt-btn-export" class="yt-text-btn" title="Export your Library, Notes &amp; Queue as JSON">Export JSON</button>
-            <button type="button" id="yt-btn-import" class="yt-text-btn" title="Import Library &amp; Queue JSON">Import JSON</button>
+            <button type="button" id="yt-btn-export" class="yt-text-btn" title="Export your Library, Playlists, Notes &amp; Queue as JSON">Export JSON</button>
+            <button type="button" id="yt-btn-import" class="yt-text-btn" title="Import Library &amp; Playlists JSON">Import JSON</button>
             <input type="file" id="yt-import-file" accept="application/json" hidden>
           </div>
         </div>
@@ -259,12 +304,15 @@
       </section>
     </section>
 
-    <!-- Right Sidebar: Up Next Queue / Saved / History -->
-    <aside class="yt-sidebar" aria-label="Queue and Library Sidebar">
+    <!-- Right Sidebar: Up Next Queue / Playlists / Saved / History -->
+    <aside class="yt-sidebar" aria-label="Queue, Playlists and Library Sidebar">
       <div class="yt-sidebar-card">
-        <div class="yt-sidebar-tabs" role="tablist" aria-label="Sidebar panels">
+        <div class="yt-sidebar-tabs yt-sidebar-tabs-4" role="tablist" aria-label="Sidebar panels">
           <button type="button" class="yt-side-tab is-active" data-side="queue" role="tab" aria-selected="true">
-            Up Next <span class="yt-count-badge" id="yt-queue-count">0</span>
+            Queue <span class="yt-count-badge" id="yt-queue-count">0</span>
+          </button>
+          <button type="button" class="yt-side-tab" data-side="playlists" role="tab" aria-selected="false">
+            Playlists <span class="yt-count-badge" id="yt-playlists-count">0</span>
           </button>
           <button type="button" class="yt-side-tab" data-side="saved" role="tab" aria-selected="false">
             Saved <span class="yt-count-badge" id="yt-saved-count">0</span>
@@ -277,6 +325,7 @@
         <div class="yt-sidebar-toolbar" id="yt-sidebar-toolbar">
           <span class="yt-sidebar-status" id="yt-sidebar-status">Queue is empty</span>
           <div style="display: flex; gap: 8px; align-items: center;">
+            <button type="button" id="yt-btn-new-playlist-side" class="yt-text-btn" hidden>+ New</button>
             <button type="button" id="yt-btn-shuffle-queue" class="yt-text-btn" hidden title="Shuffle Up Next Queue">Shuffle</button>
             <button type="button" id="yt-btn-clear-side" class="yt-text-btn yt-danger-text" hidden>Clear</button>
           </div>
@@ -318,10 +367,127 @@
             <input type="radio" name="yt-add-dest" value="saved">
             <span>Save to Library</span>
           </label>
+          <label class="yt-radio-pill">
+            <input type="radio" name="yt-add-dest" value="playlist">
+            <span>Add to Playlist</span>
+          </label>
         </div>
+        <label class="yt-field" id="yt-add-playlist-select-wrap" hidden>
+          <span>Select Target Playlist</span>
+          <select id="yt-add-playlist-select" class="yt-select-input"></select>
+        </label>
         <div class="yt-dialog-footer">
           <button type="button" id="yt-add-cancel" class="yt-btn-secondary">Cancel</button>
           <button type="submit" class="yt-btn-primary">Add</button>
+        </div>
+      </form>
+    </div>
+  </dialog>
+
+  <!-- Create / Edit Custom Playlist Modal -->
+  <dialog id="yt-playlist-dialog" class="yt-dialog" closedby="any" aria-labelledby="yt-playlist-dialog-title">
+    <div class="yt-dialog-inner">
+      <div class="yt-dialog-header">
+        <h2 id="yt-playlist-dialog-title">Create Playlist</h2>
+        <button type="button" id="yt-playlist-close" class="yt-dialog-close" aria-label="Close modal">&times;</button>
+      </div>
+      <form id="yt-playlist-form" class="yt-dialog-form">
+        <label class="yt-field">
+          <span>Playlist Name *</span>
+          <input type="text" id="yt-playlist-name" placeholder="e.g. DSA &amp; System Design, Lo-Fi Focus, Favorites" maxlength="80" required>
+        </label>
+        <label class="yt-field">
+          <span>Description (optional)</span>
+          <textarea id="yt-playlist-desc" rows="2" maxlength="240" placeholder="Short description for this playlist..."></textarea>
+        </label>
+        <div class="yt-dialog-footer">
+          <button type="button" id="yt-playlist-cancel" class="yt-btn-secondary">Cancel</button>
+          <button type="submit" class="yt-btn-primary" id="yt-playlist-submit">Create Playlist</button>
+        </div>
+      </form>
+    </div>
+  </dialog>
+
+  <!-- Save Video to Playlists Modal -->
+  <dialog id="yt-save-to-pl-dialog" class="yt-dialog" closedby="any" aria-labelledby="yt-save-to-pl-title">
+    <div class="yt-dialog-inner">
+      <div class="yt-dialog-header">
+        <h2 id="yt-save-to-pl-title">Save to Playlist</h2>
+        <button type="button" id="yt-save-to-pl-close" class="yt-dialog-close" aria-label="Close modal">&times;</button>
+      </div>
+      <div class="yt-dialog-form">
+        <div class="yt-save-target-title" id="yt-save-to-pl-video-title"></div>
+        <div id="yt-save-to-pl-list" class="yt-checklist"></div>
+        <form id="yt-quick-create-pl-form" class="yt-inline-create-form">
+          <input type="text" id="yt-quick-pl-name" placeholder="Create new playlist..." maxlength="80" required>
+          <button type="submit" class="yt-btn-secondary yt-btn-sm">+ Create</button>
+        </form>
+        <div class="yt-dialog-footer">
+          <button type="button" id="yt-save-to-pl-done" class="yt-btn-primary">Done</button>
+        </div>
+      </div>
+    </div>
+  </dialog>
+
+  <!-- Cloud Sync (GitHub Gist) Modal -->
+  <dialog id="yt-cloud-dialog" class="yt-dialog yt-dialog-wide" closedby="any" aria-labelledby="yt-cloud-title">
+    <div class="yt-dialog-inner">
+      <div class="yt-dialog-header">
+        <h2 id="yt-cloud-title">Cloud Sync &amp; Access Anywhere (GitHub Gist)</h2>
+        <button type="button" id="yt-cloud-close" class="yt-dialog-close" aria-label="Close modal">&times;</button>
+      </div>
+      <form id="yt-cloud-form" class="yt-dialog-form">
+        <div class="yt-cloud-status-box" id="yt-cloud-status-box">
+          Loading cloud status...
+        </div>
+
+        <div class="yt-cloud-two-col">
+          <label class="yt-field">
+            <span>Public GitHub Username (auto-discovery)</span>
+            <input type="text" id="yt-cloud-username" placeholder="5auravpandey" spellcheck="false">
+          </label>
+          <label class="yt-field">
+            <span>Public Gist ID (optional / auto-detected)</span>
+            <input type="text" id="yt-cloud-gist-id" placeholder="Auto-detected or paste Gist ID" spellcheck="false">
+          </label>
+        </div>
+
+        <label class="yt-field">
+          <span>GitHub Gist Token (only needed to create/update from this device)</span>
+          <input type="password" id="yt-cloud-token" placeholder="github_pat_... or ghp_... (saved only in this browser)" autocomplete="off" spellcheck="false">
+        </label>
+
+        <div class="yt-cloud-toggles">
+          <label class="yt-check-row">
+            <input type="checkbox" id="yt-cloud-autosync">
+            <span>Auto-push changes when editing playlists or library (requires token)</span>
+          </label>
+          <label class="yt-check-row">
+            <input type="checkbox" id="yt-cloud-sync-notes">
+            <span>Include video notes in public Gist (leave unchecked to keep notes local)</span>
+          </label>
+        </div>
+
+        <div class="yt-cloud-actions-row">
+          <button type="button" id="yt-btn-cloud-pull" class="yt-btn-secondary">Pull from Cloud</button>
+          <button type="button" id="yt-btn-cloud-push" class="yt-btn-primary">Push / Create Public Gist</button>
+          <button type="button" id="yt-btn-cloud-copy-link" class="yt-btn-secondary">Copy Anywhere Link</button>
+          <button type="button" id="yt-btn-cloud-clear-token" class="yt-btn-secondary yt-danger-text">Remove Token</button>
+        </div>
+
+        <details class="yt-cloud-help">
+          <summary>How to set up cross-device sync in 30 seconds</summary>
+          <ol>
+            <li>On GitHub, go to <strong>Settings &rarr; Developer settings &rarr; Personal access tokens &rarr; Fine-grained tokens</strong> (or Classic PAT with <code>gist</code> scope).</li>
+            <li>For Fine-grained PAT, grant <strong>Account permissions &rarr; Gists: Read and write</strong> (no repository access needed).</li>
+            <li>Paste the token above and click <strong>Push / Create Public Gist</strong>. It creates a public Gist named <code>sauravpandey-youtube-library.json</code> under <code>@5auravpandey</code>.</li>
+            <li>Anyone (and you from any phone or computer) opening <code>sauravpandey.me/youtube</code> automatically loads your public playlists &amp; library. Paste your token on any device where you also want edit/push access.</li>
+          </ol>
+        </details>
+
+        <div class="yt-dialog-footer">
+          <button type="button" id="yt-cloud-cancel" class="yt-btn-secondary">Close</button>
+          <button type="submit" class="yt-btn-primary">Save Config</button>
         </div>
       </form>
     </div>
@@ -374,6 +540,6 @@
   <div id="yt-toast" class="yt-toast" role="status" aria-live="polite"></div>
 
   <!-- Scripts -->
-  <script src="/youtube/youtube.js?v=20261213_v2" defer></script>
+  <script src="/youtube/youtube.js?v=20261213_v3" defer></script>
 </body>
 </html>
