@@ -557,7 +557,7 @@
     state.localSaved = [];
     saveLocalStorage();
     if (!silent && syncedCount > 0) {
-      showToast(`Synced ${syncedCount} item(s) to Supabase Cloud!`);
+      showToast(`Synced ${syncedCount} item(s)`);
     }
     return syncedCount;
   }
@@ -636,18 +636,18 @@
       }
 
       state.cloudStatus = "synced";
-      state.cloudStatusText = `Supabase Cloud • ${state.cloudPlaylists.length} playlist${state.cloudPlaylists.length === 1 ? "" : "s"}`;
+      state.cloudStatusText = `${state.cloudPlaylists.length} playlist${state.cloudPlaylists.length === 1 ? "" : "s"}`;
 
       rebuildMergedLists();
       updateCloudUI();
       renderNowPlayingMeta();
       renderNotesSection();
       renderAllLists();
-      if (!silent) showToast("Refreshed from Supabase Cloud!");
+      if (!silent) showToast("Playlists synced");
     } catch (err) {
       console.warn("Supabase fetch error:", err);
       state.cloudStatus = "error";
-      state.cloudStatusText = "Local Mode (Cloud offline)";
+      state.cloudStatusText = "Offline (local mode)";
       if (!state.cloudPlaylists.length && !state.localPlaylists.length) {
         state.localPlaylists = [createDefaultLocalWatchLater()];
       }
@@ -655,14 +655,13 @@
       updateCloudUI();
       renderNowPlayingMeta();
       renderAllLists();
-      if (!silent) showToast(`Cloud refresh failed: ${err.message || "using local storage"}`);
+      if (!silent) showToast("Offline — using local storage");
     }
   }
 
   function updateCloudUI() {
     const cloudBtn = document.getElementById("yt-btn-cloud-sync");
     const cloudLabel = document.getElementById("yt-cloud-label");
-    const badge = document.getElementById("yt-cloud-banner-badge");
     const notesHint = document.getElementById("yt-notes-saved-hint");
 
     if (cloudBtn) {
@@ -672,20 +671,13 @@
     }
 
     if (cloudLabel) {
-      if (state.cloudStatus === "synced") cloudLabel.textContent = "Cloud Synced";
-      else if (state.cloudStatus === "connecting") cloudLabel.textContent = "Syncing...";
-      else cloudLabel.textContent = "Local Only";
-    }
-
-    if (badge) {
-      badge.textContent = state.cloudStatusText;
-      badge.classList.toggle("is-synced", state.cloudStatus === "synced");
+      if (state.cloudStatus === "synced") cloudLabel.textContent = "Synced";
+      else if (state.cloudStatus === "connecting") cloudLabel.textContent = "Syncing";
+      else cloudLabel.textContent = "Offline";
     }
 
     if (notesHint) {
-      notesHint.textContent = state.cloudStatus === "synced"
-        ? "Study notes sync automatically via Supabase"
-        : "Saved in browser (syncs when Supabase reconnects)";
+      notesHint.textContent = state.cloudStatus === "synced" ? "Synced" : "Saved locally";
     }
   }
 
@@ -996,7 +988,7 @@
           rebuildMergedLists();
           renderNowPlayingMeta();
           renderAllLists();
-          showToast("Removed from Supabase Library.");
+          showToast("Removed from Saved");
           return;
         }
       } else {
@@ -1022,7 +1014,7 @@
           rebuildMergedLists();
           renderNowPlayingMeta();
           renderAllLists();
-          showToast("Saved to Supabase Library!");
+          showToast("Saved to Library");
           return;
         }
       }
@@ -1031,10 +1023,10 @@
     const exists = state.localSaved.some(s => s.key === item.key);
     if (exists) {
       state.localSaved = state.localSaved.filter(s => s.key !== item.key);
-      showToast("Removed from browser library.");
+      showToast("Removed from Saved");
     } else {
       state.localSaved.unshift({ ...item, source: "local", addedAt: Date.now() });
-      showToast("Saved locally (syncs when Supabase reconnects).");
+      showToast("Saved locally (offline)");
     }
     saveLocalStorage();
     rebuildMergedLists();
@@ -1451,8 +1443,6 @@
     const item = state.current;
     document.title = `${item.title} — YouTube • sauravpandey.me`;
 
-    const kindEl = document.getElementById("yt-now-kind");
-    const idEl = document.getElementById("yt-now-id");
     const titleEl = document.getElementById("yt-now-title");
     const channelEl = document.getElementById("yt-now-channel");
     const saveBtn = document.getElementById("yt-btn-save");
@@ -1461,8 +1451,6 @@
     const openYtLink = document.getElementById("yt-btn-open-yt");
     const posEl = document.getElementById("yt-now-playlist-pos");
 
-    if (kindEl) kindEl.textContent = item.kind === "playlist" ? "PLAYLIST" : (item.listId ? "VIDEO + PLAYLIST" : "VIDEO");
-    if (idEl) idEl.textContent = item.videoId || item.listId || "";
     if (posEl && item.kind !== "playlist" && !item.listId) posEl.hidden = true;
     if (titleEl) titleEl.textContent = item.title;
     if (channelEl) channelEl.textContent = item.channel || "YouTube";
@@ -1521,7 +1509,7 @@
       const firstLine = noteText.trim().split(/\r?\n/)[0] || "";
       preview.textContent = firstLine
         ? firstLine.slice(0, 90)
-        : "Add personal study notes or clickable timestamps (e.g. 04:15)";
+        : "Add notes or timestamps...";
     }
 
     if (body && toggleBtn) {
@@ -1552,17 +1540,17 @@
 
   function renderThumbHTML(item) {
     const thumb = getThumbnailUrl(item);
-    const badgeText = item.kind === "playlist" ? "PLAYLIST" : (item.listId ? "MIX" : "VIDEO");
+    const badgeText = item.kind === "playlist" ? "Playlist" : (item.listId ? "Mix" : "");
     if (thumb) {
       return `
         <img src="${escapeHTML(thumb)}" alt="${escapeHTML(item.title)}" loading="lazy" class="yt-thumb-img">
-        <span class="yt-thumb-badge">${badgeText}</span>
+        ${badgeText ? `<span class="yt-thumb-badge">${badgeText}</span>` : ""}
       `;
     }
     return `
       <div class="yt-thumb-fallback">
         <span>&#9654;</span>
-        <span>${badgeText}</span>
+        ${badgeText ? `<span>${badgeText}</span>` : ""}
       </div>
     `;
   }
@@ -1625,32 +1613,26 @@
       if (!filteredPlaylists.length) {
         grid.innerHTML = `
           <div class="yt-grid-empty">
-            ${state.filterQuery ? "No playlists match your search." : "No playlists yet. Click \"+ New Playlist\" to create a cloud playlist synced across all your devices."}
+            ${state.filterQuery ? "No playlists match your search." : "No playlists yet. Click \"+ New Playlist\" to create one."}
           </div>
         `;
       } else {
         grid.innerHTML = filteredPlaylists.map(pl => {
           const cover = getPlaylistCoverUrl(pl);
           const isSelected = String(state.activePlaylistId) === String(pl.id);
-          const tag = pl.source === "local" ? "Local" : "Cloud";
+          const countLabel = `${pl.items.length} ${pl.items.length === 1 ? "video" : "videos"}`;
           return `
             <article class="yt-playlist-card ${isSelected ? "is-selected" : ""}" data-playlist-id="${escapeHTML(pl.id)}">
               <button type="button" class="yt-playlist-cover" data-pl-action="open" title="Open ${escapeHTML(pl.name)}">
-                ${cover ? `<img src="${escapeHTML(cover)}" alt="${escapeHTML(pl.name)}" loading="lazy" class="yt-thumb-img">` : `<div class="yt-thumb-fallback"><span>&#9776;</span><span>${tag.toUpperCase()}</span></div>`}
-                <div class="yt-playlist-overlay">
-                  <span>&#9654;</span>
-                  <span>${pl.items.length} ${pl.items.length === 1 ? "video" : "videos"}</span>
-                </div>
+                ${cover ? `<img src="${escapeHTML(cover)}" alt="${escapeHTML(pl.name)}" loading="lazy" class="yt-thumb-img">` : `<div class="yt-thumb-fallback"><span>&#9776;</span></div>`}
+                <span class="yt-playlist-count-pill">${escapeHTML(countLabel)}</span>
               </button>
               <div class="yt-playlist-card-body">
                 <h3 class="yt-card-title" data-pl-action="open">${escapeHTML(pl.name)}</h3>
-                <div class="yt-card-meta">${escapeHTML(tag)} &bull; ${escapeHTML(pl.description || `${pl.items.length} track(s)`)}</div>
+                <div class="yt-card-meta">${escapeHTML(pl.description || countLabel)}</div>
                 <div class="yt-card-actions">
-                  <div style="display: flex; gap: 6px;">
-                    <button type="button" class="yt-mini-btn" data-pl-action="play-all">&#9654; Play All</button>
-                    <button type="button" class="yt-mini-btn" data-pl-action="open">View</button>
-                  </div>
-                  <button type="button" class="yt-mini-btn" data-pl-action="share" title="Copy shareable link">Share</button>
+                  <button type="button" class="yt-mini-btn" data-pl-action="play-all">&#9654; Play</button>
+                  <button type="button" class="yt-mini-btn" data-pl-action="share" title="Copy link">Share</button>
                 </div>
               </div>
             </article>
@@ -1668,7 +1650,6 @@
       } else {
         detailSection.hidden = false;
         const canEdit = isOwnerOfPlaylist(activePl);
-        const visEl = document.getElementById("yt-detail-visibility-badge");
         const countEl = document.getElementById("yt-detail-count");
         const titleEl = document.getElementById("yt-detail-title");
         const descEl = document.getElementById("yt-detail-desc");
@@ -1676,18 +1657,18 @@
         const editBtn = document.getElementById("yt-detail-edit");
         const delBtn = document.getElementById("yt-detail-delete");
 
-        if (visEl) {
-          visEl.textContent = activePl.source === "local" ? "LOCAL PLAYLIST" : "CLOUD PLAYLIST";
-        }
         if (countEl) countEl.textContent = `${activePl.items.length} ${activePl.items.length === 1 ? "video" : "videos"}`;
         if (titleEl) titleEl.textContent = activePl.name;
-        if (descEl) descEl.textContent = activePl.description || "Play tracks in order or add new videos with + Playlist.";
+        if (descEl) {
+          descEl.textContent = activePl.description || "";
+          descEl.hidden = !activePl.description;
+        }
         if (editBtn) editBtn.hidden = !canEdit;
         if (delBtn) delBtn.hidden = !canEdit;
 
         if (tracksGrid) {
           if (!activePl.items.length) {
-            tracksGrid.innerHTML = `<div class="yt-grid-empty">This playlist is empty. Paste any YouTube video link above and add it here in 1 click.</div>`;
+            tracksGrid.innerHTML = `<div class="yt-grid-empty">This playlist is empty. Play a video and click its playlist pill to add it.</div>`;
           } else {
             tracksGrid.innerHTML = activePl.items.map((item, idx) =>
               renderVideoCardHTML(item, { allowDelete: true, playlistMode: true, canEditTrack: canEdit, index: idx, total: activePl.items.length })
@@ -1725,7 +1706,7 @@
       if (shuffleBtn) shuffleBtn.hidden = true;
 
       if (!state.playlists.length) {
-        listEl.innerHTML = `<div class="yt-side-empty">Click "+ New" above to create a playlist synced via Supabase.</div>`;
+        listEl.innerHTML = `<div class="yt-side-empty">Click "+ New" to create a playlist.</div>`;
         return;
       }
 
@@ -1849,8 +1830,8 @@
     const items = getBrowseItems();
     if (!items.length) {
       const msg = state.filterQuery
-        ? `No saved or watched items match "${state.filterQuery}".`
-        : "Your library is empty right now. Paste any YouTube video or playlist URL above to start watching.";
+        ? `No matches for "${state.filterQuery}".`
+        : "Saved and watched videos appear here.";
       grid.innerHTML = `<div class="yt-grid-empty">${escapeHTML(msg)}</div>`;
       return;
     }
@@ -1979,7 +1960,7 @@
     const icon = document.getElementById("yt-theme-icon");
     const metaTheme = document.getElementById("yt-meta-theme-color");
     if (icon) icon.textContent = isLight ? "🌙" : "☀️";
-    if (metaTheme) metaTheme.setAttribute("content", isLight ? "#ffffff" : "#0f0f0f");
+    if (metaTheme) metaTheme.setAttribute("content", isLight ? "#fafaf9" : "#0b0c0e");
     try { localStorage.setItem(THEME_STORAGE_KEY, isLight ? "light" : "dark"); } catch (e) {}
   }
 
@@ -2000,12 +1981,12 @@
     if (autoBtn) {
       autoBtn.setAttribute("aria-pressed", String(state.autoNext));
       autoBtn.classList.toggle("is-active", state.autoNext);
-      autoBtn.textContent = `Auto-Next: ${state.autoNext ? "On" : "Off"}`;
+      autoBtn.textContent = "Auto-Next";
     }
     if (loopBtn) {
       loopBtn.setAttribute("aria-pressed", String(state.loop));
       loopBtn.classList.toggle("is-active", state.loop);
-      loopBtn.textContent = `Loop: ${state.loop ? "On" : "Off"}`;
+      loopBtn.textContent = "Loop";
     }
     if (speedSelect) speedSelect.value = String(state.playbackRate);
     if (embedBtn && embedLabel) {
@@ -2174,10 +2155,8 @@
     const omniForm = document.getElementById("yt-omni-form");
     const omniInput = document.getElementById("yt-omni-input");
     const omniClear = document.getElementById("yt-omni-clear");
-    const omniPaste = document.getElementById("yt-omni-paste");
     const stageForm = document.getElementById("yt-stage-form");
     const stageInput = document.getElementById("yt-stage-input");
-    const stageAddPlBtn = document.getElementById("yt-stage-add-pl");
     const resumeBtn = document.getElementById("yt-btn-resume");
     const cloudSyncBtn = document.getElementById("yt-btn-cloud-sync");
 
@@ -2228,31 +2207,6 @@
       });
     }
 
-    if (omniPaste && omniInput) {
-      omniPaste.addEventListener("click", async () => {
-        if (!navigator.clipboard || typeof navigator.clipboard.readText !== "function") {
-          showToast("Clipboard paste unavailable — use Ctrl+V / Cmd+V in the bar.");
-          omniInput.focus();
-          return;
-        }
-        try {
-          const text = (await navigator.clipboard.readText()).trim();
-          if (!text) { showToast("Clipboard is empty."); return; }
-          omniInput.value = text;
-          if (omniClear) omniClear.hidden = false;
-          if (!handleUrlInputSubmission(text)) {
-            state.filterQuery = text;
-            updateSearchHelper(text);
-            renderPlaylistViews();
-            renderBrowseGrid();
-          }
-        } catch (err) {
-          showToast("Allow clipboard access or press Ctrl+V / Cmd+V in the bar.");
-          omniInput.focus();
-        }
-      });
-    }
-
     if (omniForm && omniInput) {
       omniForm.addEventListener("submit", (e) => {
         e.preventDefault();
@@ -2266,7 +2220,7 @@
           if (getApiKey()) {
             runApiSearch(val);
           } else {
-            showToast("Filtered local library — click 'Search on YouTube' or add an API key in Settings.");
+            showToast("Filtered library");
           }
         }
       });
@@ -2280,28 +2234,15 @@
           e.preventDefault();
           stageInput.value = pasted.trim();
           playItem(parsed, { autoplay: true });
-          showToast("Playing pasted link! Pick a playlist below to save it.");
+          showToast("Playing video");
         }
       });
 
       stageForm.addEventListener("submit", (e) => {
         e.preventDefault();
         if (!handleUrlInputSubmission(stageInput.value)) {
-          showToast("Please enter a valid YouTube video or playlist URL / ID.");
+          showToast("Enter a valid YouTube link or ID");
         }
-      });
-    }
-
-    if (stageAddPlBtn && stageInput) {
-      stageAddPlBtn.addEventListener("click", () => {
-        const parsed = parseYouTubeInput(stageInput.value);
-        if (!parsed) {
-          showToast("Paste a YouTube link first, then click + Playlist.");
-          stageInput.focus();
-          return;
-        }
-        playItem(parsed, { autoplay: true });
-        openSaveToPlaylistModal(parsed);
       });
     }
 
@@ -2840,7 +2781,7 @@
         } else {
           const created = await createPlaylist(name, desc, null);
           if (created) {
-            showToast(created.source === "cloud" ? `Playlist "${created.name}" created in Supabase!` : `Playlist "${created.name}" created locally!`);
+            showToast(`Created "${created.name}"`);
           }
         }
         if (plDialog && plDialog.open) plDialog.close();
@@ -2909,7 +2850,7 @@
         setApiKey(apiKeyInput ? apiKeyInput.value : "");
         if (settingsDialog && settingsDialog.open) settingsDialog.close();
         updateSearchHelper(state.filterQuery);
-        showToast(getApiKey() ? "YouTube API search enabled in this browser!" : "API key removed.");
+        showToast(getApiKey() ? "API search enabled" : "API key removed");
         if (getApiKey() && state.filterQuery) runApiSearch(state.filterQuery);
       });
     }
@@ -2990,7 +2931,7 @@
           saveLocalStorage();
           if (sbClient && state.cloudStatus !== "offline") {
             await loadCloudData({ silent: true });
-            showToast("Imported and synced to Supabase Cloud!");
+            showToast("Imported library");
           } else {
             rebuildMergedLists();
             renderNowPlayingMeta();
