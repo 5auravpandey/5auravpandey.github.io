@@ -4,15 +4,15 @@
  * CacheFirst / StaleWhileRevalidate for versioned CSS, JS, Fonts & Assets.
  */
 
-const CACHE_NAME = "sp-portfolio-cache-v20261214_v32";
+const CACHE_NAME = "sp-portfolio-cache-v20261214_v33";
 
 const PRECACHE_ASSETS = [
   "./",
   "index.html",
   "youtube/",
   "youtube/index.html",
-  "youtube/youtube.css?v=20261214_v10",
-  "youtube/youtube.js?v=20261214_v10",
+  "youtube/youtube.css?v=20261214_v11",
+  "youtube/youtube.js?v=20261214_v11",
   "assets/favicon.svg",
   "css/style.css?v=20261112_v22",
   "css/transitions.css?v=20261112_v22",
@@ -29,11 +29,12 @@ const PRECACHE_ASSETS = [
   "js/app.js?v=20261112_v22"
 ];
 
-// Install: precache application shell
+// Install: precache application shell bypassing stale HTTP disk cache
 self.addEventListener("install", (event) => {
   event.waitUntil(
     caches.open(CACHE_NAME).then((cache) => {
-      return cache.addAll(PRECACHE_ASSETS).catch((err) => {
+      const requests = PRECACHE_ASSETS.map((url) => new Request(url, { cache: "reload" }));
+      return cache.addAll(requests).catch((err) => {
         console.warn("[SW] Precache partial warning:", err);
       });
     }).then(() => self.skipWaiting())
@@ -80,25 +81,37 @@ self.addEventListener("fetch", (event) => {
     return;
   }
 
-  // 1. HTML Navigation Requests (Network First, Cache Fallback)
+  // 1. HTML Navigation Requests (Revalidate via Network First, Cache Fallback)
   if (request.mode === "navigate") {
-    event.respondWith(
-      fetch(request)
-        .then((networkResponse) => {
-          if (networkResponse && networkResponse.status === 200) {
-            const responseClone = networkResponse.clone();
-            caches.open(CACHE_NAME).then((cache) => cache.put(request, responseClone));
+    event.respondWith((async () => {
+      const url = new URL(request.url);
+      const fetchUrl = url.pathname === "/youtube"
+        ? new URL("/youtube/" + url.search, url.origin).href
+        : request.url;
+      try {
+        const networkResponse = await fetch(fetchUrl, { cache: "no-cache", credentials: "same-origin" });
+        if (networkResponse && networkResponse.ok) {
+          let responseToServe = networkResponse;
+          if (networkResponse.redirected) {
+            const body = await networkResponse.arrayBuffer();
+            responseToServe = new Response(body, {
+              status: networkResponse.status,
+              statusText: networkResponse.statusText,
+              headers: networkResponse.headers
+            });
           }
-          return networkResponse;
-        })
-        .catch(() => {
-          const url = new URL(request.url);
-          if (url.pathname === "/youtube" || url.pathname.startsWith("/youtube/")) {
-            return caches.match(request).then((cached) => cached || caches.match("youtube/index.html"));
-          }
-          return caches.match(request).then((cached) => cached || caches.match("index.html"));
-        })
-    );
+          const cacheCopy = responseToServe.clone();
+          caches.open(CACHE_NAME).then((cache) => cache.put(request, cacheCopy));
+          return responseToServe;
+        }
+        return networkResponse;
+      } catch (err) {
+        if (url.pathname === "/youtube" || url.pathname.startsWith("/youtube/")) {
+          return caches.match(request).then((cached) => cached || caches.match("youtube/index.html"));
+        }
+        return caches.match(request).then((cached) => cached || caches.match("index.html"));
+      }
+    })());
     return;
   }
 

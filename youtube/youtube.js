@@ -9,6 +9,7 @@
 
   const SUPABASE_URL = "https://ralhhxesmqarfjigqcvz.supabase.co";
   const SUPABASE_PUBLISHABLE_KEY = "sb_publishable_8TP1-Nn1VBQ6PYmuPszGWw_9jRXTkfB";
+  const AUTH_STORAGE_KEY = "sb-ralhhxesmqarfjigqcvz-auth-token";
   const OWNER_EMAIL = "owner@sauravpandey.me";
 
   const STORAGE_KEY = "sp_youtube_hub_v2";
@@ -26,6 +27,8 @@
   let toastTimer = null;
   let eventsBound = false;
   let authListenerBound = false;
+  let refreshPromise = null;
+  const authQueueByKey = new Map();
   const noteSyncTimers = new Map();
 
   const state = {
@@ -33,6 +36,10 @@
     locked: true,
     cloudStatus: "connecting", // 'connecting' | 'synced' | 'offline' | 'error'
     cloudStatusText: "Connecting to Supabase...",
+    cloudErrorDetail: "",
+    lastSyncedAt: 0,
+    syncInFlight: null,
+    dirtyNoteKeys: [],
     current: null,
     queue: [],
     cloudPlaylists: [],
@@ -395,6 +402,11 @@
         });
         state.notes = cleanNotes;
       }
+      if (Array.isArray(parsed.dirtyNoteKeys)) {
+        state.dirtyNoteKeys = parsed.dirtyNoteKeys.filter(k => typeof k === "string" && k.trim());
+      } else {
+        state.dirtyNoteKeys = [];
+      }
       if (parsed.embedMode === "nocookie" || parsed.embedMode === "standard") state.embedMode = parsed.embedMode;
       if (typeof parsed.autoNext === "boolean") state.autoNext = parsed.autoNext;
       if (typeof parsed.loop === "boolean") state.loop = parsed.loop;
@@ -416,6 +428,7 @@
         localPlaylists: state.localPlaylists,
         history: state.history.slice(0, MAX_HISTORY),
         notes: state.notes,
+        dirtyNoteKeys: state.dirtyNoteKeys,
         embedMode: state.embedMode,
         autoNext: state.autoNext,
         loop: state.loop,
@@ -427,31 +440,296 @@
     }
   }
 
+  function markDirtyNote(itemKey) {
+    if (!itemKey) return;
+    if (!state.dirtyNoteKeys.includes(itemKey)) {
+      state.dirtyNoteKeys.push(itemKey);
+    }
+  }
+
+  function clearDirtyNote(itemKey) {
+    if (!itemKey) return;
+    const idx = state.dirtyNoteKeys.indexOf(itemKey);
+    if (idx >= 0) {
+      state.dirtyNoteKeys.splice(idx, 1);
+      saveLocalStorage();
+    }
+  }
+
   /* ========================================================================
    * Supabase Auth Lock & Cloud Sync
    * ======================================================================== */
 
+  function acquireInTabAuthLock(name, _acquireTimeout, fn) {
+    const prev = authQueueByKey.get(name) || Promise.resolve();
+    const run = prev.catch(() => {}).then(() => fn());
+    const cleanup = run.finally(() => {
+      if (authQueueByKey.get(name) === cleanup) authQueueByKey.delete(name);
+    });
+    authQueueByKey.set(name, cleanup);
+    return run;
+  }
+
+  function createRestSupabaseFallback() {
+    const authListeners = new Set();
+    const readSession = () => {
+      try {
+        const raw = localStorage.getItem(AUTH_STORAGE_KEY);
+        return raw ? JSON.parse(raw) : null;
+      } catch (e) { return null; }
+    };
+    const writeSession = (sess) => {
+      try {
+        if (sess) localStorage.setItem(AUTH_STORAGE_KEY, JSON.stringify(sess));
+        else localStorage.removeItem(AUTH_STORAGE_KEY);
+      } catch (e) {}
+    };
+    const notify = (event, sess) => {
+      authListeners.forEach((cb) => {
+        try { cb(event, sess); } catch (e) {}
+      });
+    };
+    const normalizeSession = (raw) => {
+      if (!raw || !raw.access_token) return null;
+      const expiresIn = Number(raw.expires_in) || 3600;
+      return {
+        access_token: raw.access_token,
+        refresh_token: raw.refresh_token || "",
+        token_type: raw.token_type || "bearer",
+        expires_in: expiresIn,
+        expires_at: raw.expires_at || Math.floor(Date.now() / 1000) + expiresIn,
+        user: raw.user || null
+      };
+    };
+
+    const auth = {
+      onAuthStateChange(cb) {
+        authListeners.add(cb);
+        return { data: { subscription: { unsubscribe: () => authListeners.delete(cb) } } };
+      },
+      async refreshSession() {
+        const current = readSession();
+        if (!current || !current.refresh_token) {
+          return { data: { session: null, user: null }, error: { message: "Session missing", status: 401 } };
+        }
+        try {
+          const res = await fetch(`${SUPABASE_URL}/auth/v1/token?grant_type=refresh_token`, {
+            method: "POST",
+            headers: { apikey: SUPABASE_PUBLISHABLE_KEY, "Content-Type": "application/json" },
+            body: JSON.stringify({ refresh_token: current.refresh_token })
+          });
+          const body = await res.json().catch(() => ({}));
+          if (!res.ok) {
+            return { data: { session: null, user: null }, error: { message: body.error_description || body.msg || "Refresh failed", status: res.status } };
+          }
+          const next = normalizeSession(body);
+          writeSession(next);
+          notify("TOKEN_REFRESHED", next);
+          return { data: { session: next, user: next.user }, error: null };
+        } catch (err) {
+          return { data: { session: null, user: null }, error: { message: err.message || "Network error", status: 0 } };
+        }
+      },
+      async getSession() {
+        const current = readSession();
+        if (!current) return { data: { session: null }, error: null };
+        if (current.expires_at && current.expires_at * 1000 < Date.now() + 30000) {
+          const ref = await auth.refreshSession();
+          if (!ref.error && ref.data.session) return { data: { session: ref.data.session }, error: null };
+        }
+        return { data: { session: current }, error: null };
+      },
+      async getUser() {
+        const sessRes = await auth.getSession();
+        const token = sessRes.data.session && sessRes.data.session.access_token;
+        if (!token) return { data: { user: null }, error: { message: "No session", status: 401 } };
+        try {
+          const res = await fetch(`${SUPABASE_URL}/auth/v1/user`, {
+            headers: { apikey: SUPABASE_PUBLISHABLE_KEY, Authorization: `Bearer ${token}` }
+          });
+          const body = await res.json().catch(() => ({}));
+          if (!res.ok) {
+            return { data: { user: null }, error: { message: body.msg || body.error_description || "Unauthorized", status: res.status } };
+          }
+          return { data: { user: body }, error: null };
+        } catch (err) {
+          return { data: { user: null }, error: { message: err.message || "Network error", status: 0 } };
+        }
+      },
+      async signInWithPassword({ email, password }) {
+        try {
+          const res = await fetch(`${SUPABASE_URL}/auth/v1/token?grant_type=password`, {
+            method: "POST",
+            headers: { apikey: SUPABASE_PUBLISHABLE_KEY, "Content-Type": "application/json" },
+            body: JSON.stringify({ email, password })
+          });
+          const body = await res.json().catch(() => ({}));
+          if (!res.ok) {
+            return { data: { user: null, session: null }, error: { message: body.error_description || body.msg || "Invalid login credentials", status: res.status } };
+          }
+          const sess = normalizeSession(body);
+          writeSession(sess);
+          notify("SIGNED_IN", sess);
+          return { data: { user: sess.user, session: sess }, error: null };
+        } catch (err) {
+          return { data: { user: null, session: null }, error: { message: err.message || "Network error", status: 0 } };
+        }
+      },
+      async signOut() {
+        const current = readSession();
+        writeSession(null);
+        notify("SIGNED_OUT", null);
+        if (current && current.access_token) {
+          fetch(`${SUPABASE_URL}/auth/v1/logout?scope=local`, {
+            method: "POST",
+            headers: { apikey: SUPABASE_PUBLISHABLE_KEY, Authorization: `Bearer ${current.access_token}` }
+          }).catch(() => {});
+        }
+        return { error: null };
+      }
+    };
+
+    function from(table) {
+      const q = {
+        method: "GET",
+        selectCols: "*",
+        wantsReturn: false,
+        filters: [],
+        orders: [],
+        body: null,
+        upsertOpts: null,
+        isSingle: false
+      };
+      const exec = async () => {
+        const { data: sData } = await auth.getSession();
+        const token = (sData.session && sData.session.access_token) || SUPABASE_PUBLISHABLE_KEY;
+        const params = new URLSearchParams();
+        if (q.method === "GET" || q.wantsReturn) params.set("select", q.selectCols.replace(/\s+/g, ""));
+        if (q.upsertOpts && q.upsertOpts.onConflict) params.set("on_conflict", q.upsertOpts.onConflict);
+        q.filters.forEach(([c, v]) => params.append(c, `eq.${v}`));
+        q.orders.forEach(([c, asc]) => params.append("order", `${c}.${asc ? "asc" : "desc"}`));
+        const headers = {
+          apikey: SUPABASE_PUBLISHABLE_KEY,
+          Authorization: `Bearer ${token}`
+        };
+        const prefers = [];
+        if (q.upsertOpts) prefers.push("resolution=merge-duplicates");
+        if (q.wantsReturn) prefers.push("return=representation");
+        if (prefers.length) headers.Prefer = prefers.join(",");
+        if (q.body !== null) headers["Content-Type"] = "application/json";
+        const qs = params.toString();
+        try {
+          const res = await fetch(`${SUPABASE_URL}/rest/v1/${table}${qs ? `?${qs}` : ""}`, {
+            method: q.method,
+            headers,
+            body: q.body !== null ? JSON.stringify(q.body) : undefined
+          });
+          const text = await res.text();
+          let parsed = null;
+          if (text) {
+            try { parsed = JSON.parse(text); } catch (e) { parsed = text; }
+          }
+          if (!res.ok) {
+            const msg = (parsed && (parsed.message || parsed.hint || parsed.details)) || `HTTP ${res.status}`;
+            return { data: null, error: { message: msg, code: parsed && parsed.code, status: res.status } };
+          }
+          const finalData = q.isSingle ? (Array.isArray(parsed) ? (parsed[0] || null) : parsed) : parsed;
+          return { data: finalData, error: null };
+        } catch (err) {
+          return { data: null, error: { message: err.message || "Network error", status: 0 } };
+        }
+      };
+      const builder = {
+        select(cols = "*") { q.selectCols = cols; q.wantsReturn = true; return builder; },
+        insert(payload) { q.method = "POST"; q.body = payload; return builder; },
+        upsert(payload, opts = {}) { q.method = "POST"; q.body = payload; q.upsertOpts = opts; return builder; },
+        update(patch) { q.method = "PATCH"; q.body = patch; return builder; },
+        delete() { q.method = "DELETE"; return builder; },
+        eq(col, val) { q.filters.push([col, val]); return builder; },
+        order(col, opts = {}) { q.orders.push([col, opts.ascending !== false]); return builder; },
+        single() { q.isSingle = true; return builder; },
+        then(onFulfilled, onRejected) { return exec().then(onFulfilled, onRejected); }
+      };
+      return builder;
+    }
+
+    return { auth, from };
+  }
+
   function initSupabaseClient() {
+    if ("serviceWorker" in navigator) {
+      navigator.serviceWorker.register("/sw.js").then(reg => reg.update()).catch(() => {});
+    }
+
     if (window.supabase && typeof window.supabase.createClient === "function") {
       sbClient = window.supabase.createClient(SUPABASE_URL, SUPABASE_PUBLISHABLE_KEY, {
         auth: {
           persistSession: true,
           autoRefreshToken: true,
-          detectSessionInUrl: false
+          detectSessionInUrl: false,
+          lock: acquireInTabAuthLock
         }
       });
-      if (!authListenerBound && sbClient.auth && typeof sbClient.auth.onAuthStateChange === "function") {
-        authListenerBound = true;
-        sbClient.auth.onAuthStateChange((event) => {
-          if (event === "SIGNED_OUT" && !state.locked) {
-            lockHub({ skipSignOut: true, clearLocalCache: false });
-          }
-        });
-      }
     } else {
-      state.cloudStatus = "offline";
-      state.cloudStatusText = "Authentication unavailable offline";
+      sbClient = createRestSupabaseFallback();
     }
+
+    if (!authListenerBound && sbClient && sbClient.auth && typeof sbClient.auth.onAuthStateChange === "function") {
+      authListenerBound = true;
+      sbClient.auth.onAuthStateChange((event, session) => {
+        if (event === "SIGNED_OUT" && !state.locked) {
+          lockHub({ skipSignOut: true, clearLocalCache: false });
+        } else if (event === "TOKEN_REFRESHED" && session && session.user && session.user.email === OWNER_EMAIL) {
+          state.user = session.user;
+        }
+      });
+    }
+  }
+
+  function isAuthError(err) {
+    if (!err) return false;
+    const status = Number(err.status || 0);
+    const code = String(err.code || "");
+    const msg = String(err.message || err.error_description || "");
+    if (status === 401 || status === 403 || code === "42501" || code === "PGRST301" || code === "PGRST302") {
+      return true;
+    }
+    return /jwt|token|expired|not authenticated|permission denied|invalid_grant|refresh_token_not_found/i.test(msg);
+  }
+
+  async function refreshOwnerSession() {
+    if (!sbClient || !sbClient.auth) return false;
+    if (refreshPromise) return refreshPromise;
+    refreshPromise = (async () => {
+      try {
+        const { data, error } = await sbClient.auth.refreshSession();
+        if (!error && data && data.session && data.user && data.user.email === OWNER_EMAIL) {
+          state.user = data.user;
+          return true;
+        }
+      } catch (e) {}
+      return false;
+    })().finally(() => {
+      refreshPromise = null;
+    });
+    return refreshPromise;
+  }
+
+  async function runCloudQuery(operationFn) {
+    if (!sbClient || !state.user) {
+      return { data: null, error: { message: "Not authenticated", status: 401 } };
+    }
+    let res = await operationFn();
+    if (res && res.error && isAuthError(res.error)) {
+      const refreshed = await refreshOwnerSession();
+      if (refreshed) {
+        res = await operationFn();
+      }
+      if (res && res.error && isAuthError(res.error) && !state.locked) {
+        await lockHub({ clearLocalCache: false, errorMessage: "Session expired — enter password" });
+      }
+    }
+    return res;
   }
 
   function setLockChecking(isChecking) {
@@ -477,7 +755,7 @@
     }
   }
 
-  function showLockScreen({ focus = true } = {}) {
+  function showLockScreen({ focus = true, errorMessage = "" } = {}) {
     state.locked = true;
     setLockChecking(false);
     const lockScreen = document.getElementById("yt-lock-screen");
@@ -497,6 +775,7 @@
       toggleBtn.setAttribute("aria-label", "Show password");
       toggleBtn.title = "Show password";
     }
+    setLockError(errorMessage);
     if (focus && pwInput) {
       requestAnimationFrame(() => pwInput.focus());
     }
@@ -523,20 +802,24 @@
       clearTimeout(timer);
       noteSyncTimers.delete(key);
     });
-    await Promise.all(pending.map(([itemKey]) => {
+    await Promise.all(pending.map(async ([itemKey]) => {
       const content = state.notes[itemKey] || "";
-      if (!content.trim()) {
-        return sbClient.from("video_notes").delete().eq("item_key", itemKey);
-      }
-      return sbClient.from("video_notes").upsert({
-        user_id: state.user.id,
-        item_key: itemKey,
-        content
-      }, { onConflict: "user_id,item_key" });
+      const res = await runCloudQuery(() => {
+        if (!content.trim()) {
+          return sbClient.from("video_notes").delete().eq("item_key", itemKey);
+        }
+        return sbClient.from("video_notes").upsert({
+          user_id: state.user.id,
+          item_key: itemKey,
+          content
+        }, { onConflict: "user_id,item_key" });
+      });
+      if (res && !res.error) clearDirtyNote(itemKey);
     })).catch(() => {});
   }
 
   async function enterUnlockedHub(user) {
+    if (!state.locked && state.user && state.user.id === user.id) return;
     state.user = user;
     hideLockScreen();
     loadLocalStorage();
@@ -546,7 +829,7 @@
     await initFromQueryParamsAndCloud();
   }
 
-  async function lockHub({ skipSignOut = false, clearLocalCache = false } = {}) {
+  async function lockHub({ skipSignOut = false, clearLocalCache = false, errorMessage = "" } = {}) {
     await flushPendingNotes();
     hideErrorOverlay();
     destroyPlayer();
@@ -554,10 +837,18 @@
       try { d.close(); } catch (e) {}
     });
 
-    const canClearLocal = clearLocalCache && state.cloudStatus === "synced";
+    const canClearLocal =
+      clearLocalCache &&
+      state.cloudStatus === "synced" &&
+      state.dirtyNoteKeys.length === 0 &&
+      state.localPlaylists.length === 0 &&
+      state.localSaved.length === 0;
     state.loadToken++;
     state.user = null;
     state.locked = true;
+    state.lastSyncedAt = 0;
+    state.syncInFlight = null;
+    state.cloudErrorDetail = "";
     state.current = null;
     state.queue = [];
     state.cloudPlaylists = [];
@@ -568,6 +859,7 @@
     state.saved = [];
     state.history = [];
     state.notes = {};
+    state.dirtyNoteKeys = [];
     state.activePlaylistId = null;
     state.editingPlaylistId = null;
     state.saveToPlItem = null;
@@ -597,7 +889,7 @@
       await sbClient.auth.signOut({ scope: "local" }).catch(() => {});
     }
 
-    showLockScreen({ focus: true });
+    showLockScreen({ focus: true, errorMessage });
   }
 
   function mapSupabasePlaylistRow(row) {
@@ -648,40 +940,52 @@
   async function syncPendingLocalToSupabase({ silent = true } = {}) {
     if (!sbClient || !state.user) return 0;
 
-    const nonEmptyLocalPls = state.localPlaylists.filter(p => p.items && p.items.length > 0);
-    const hasLocalNotes = Object.keys(state.notes).some(k => state.notes[k] && state.notes[k].trim());
-    if (!nonEmptyLocalPls.length && !state.localSaved.length && !hasLocalNotes) return 0;
+    const pendingLocalPls = state.localPlaylists.filter(
+      p => !(p.id === "local-watch-later" && (!p.items || p.items.length === 0))
+    );
+    const dirtyNotes = state.dirtyNoteKeys.filter(k => k in state.notes || state.dirtyNoteKeys.includes(k));
+    if (!pendingLocalPls.length && !state.localSaved.length && !dirtyNotes.length) return 0;
 
     let syncedCount = 0;
+    const failedPlaylists = [];
 
-    for (const localPl of nonEmptyLocalPls) {
+    for (const localPl of pendingLocalPls) {
       let targetPl = state.cloudPlaylists.find(
         p => p.name.toLowerCase() === localPl.name.toLowerCase()
       );
 
       if (!targetPl) {
-        const { data, error } = await sbClient
-          .from("playlists")
-          .insert({
-            user_id: state.user.id,
-            name: localPl.name,
-            description: localPl.description || "",
-            is_public: true
-          })
-          .select("id, name, description, is_public, created_at, updated_at")
-          .single();
+        const { data, error } = await runCloudQuery(() => (
+          sbClient
+            .from("playlists")
+            .insert({
+              user_id: state.user.id,
+              name: localPl.name,
+              description: localPl.description || "",
+              is_public: true
+            })
+            .select("id, name, description, is_public, created_at, updated_at")
+            .single()
+        ));
 
         if (!error && data) {
           targetPl = mapSupabasePlaylistRow({ ...data, playlist_items: [] });
           state.cloudPlaylists.unshift(targetPl);
+          syncedCount++;
         }
       }
 
-      if (targetPl) {
-        let pos = targetPl.items.length;
-        for (const it of localPl.items) {
-          if (targetPl.items.some(existing => existing.key === it.key)) continue;
-          const { error: itemErr } = await sbClient
+      if (!targetPl) {
+        failedPlaylists.push(localPl);
+        continue;
+      }
+
+      const failedItems = [];
+      let pos = targetPl.items.length;
+      for (const it of localPl.items) {
+        if (targetPl.items.some(existing => existing.key === it.key)) continue;
+        const { error: itemErr } = await runCloudQuery(() => (
+          sbClient
             .from("playlist_items")
             .upsert({
               playlist_id: targetPl.dbId,
@@ -693,31 +997,58 @@
               title: it.title,
               channel: it.channel || "YouTube",
               position: pos++
-            }, { onConflict: "playlist_id,item_key" });
-          if (!itemErr) syncedCount++;
-        }
+            }, { onConflict: "playlist_id,item_key" })
+        ));
+        if (!itemErr) syncedCount++;
+        else failedItems.push(it);
+      }
+
+      if (failedItems.length) {
+        failedPlaylists.push({ ...localPl, items: failedItems });
       }
     }
 
+    const failedSaved = [];
     for (const localVid of state.localSaved) {
-      const { error } = await sbClient
-        .from("saved_videos")
-        .upsert({
-          user_id: state.user.id,
-          item_key: localVid.key,
-          kind: localVid.kind,
-          video_id: localVid.videoId || "",
-          list_id: localVid.listId || "",
-          start_seconds: localVid.startSeconds || 0,
-          title: localVid.title,
-          channel: localVid.channel || "YouTube",
-          is_public: true
-        }, { onConflict: "user_id,item_key" });
+      const { error } = await runCloudQuery(() => (
+        sbClient
+          .from("saved_videos")
+          .upsert({
+            user_id: state.user.id,
+            item_key: localVid.key,
+            kind: localVid.kind,
+            video_id: localVid.videoId || "",
+            list_id: localVid.listId || "",
+            start_seconds: localVid.startSeconds || 0,
+            title: localVid.title,
+            channel: localVid.channel || "YouTube",
+            is_public: true
+          }, { onConflict: "user_id,item_key" })
+      ));
       if (!error) syncedCount++;
+      else failedSaved.push(localVid);
     }
 
-    state.localPlaylists = [];
-    state.localSaved = [];
+    for (const itemKey of [...state.dirtyNoteKeys]) {
+      const content = state.notes[itemKey] || "";
+      const res = await runCloudQuery(() => {
+        if (!content.trim()) {
+          return sbClient.from("video_notes").delete().eq("item_key", itemKey);
+        }
+        return sbClient.from("video_notes").upsert({
+          user_id: state.user.id,
+          item_key: itemKey,
+          content
+        }, { onConflict: "user_id,item_key" });
+      });
+      if (res && !res.error) {
+        syncedCount++;
+        clearDirtyNote(itemKey);
+      }
+    }
+
+    state.localPlaylists = failedPlaylists;
+    state.localSaved = failedSaved;
     saveLocalStorage();
     if (!silent && syncedCount > 0) {
       showToast(`Synced ${syncedCount} item(s)`);
@@ -726,104 +1057,123 @@
   }
 
   async function loadCloudData({ silent = true } = {}) {
-    if (!sbClient || !state.user) {
+    if (!sbClient || !state.user || state.locked) {
       updateCloudUI();
       return;
     }
 
-    state.cloudStatus = "connecting";
-    state.cloudStatusText = "Syncing with Supabase...";
-    updateCloudUI();
+    if (state.syncInFlight) return state.syncInFlight;
 
-    try {
-      const [plRes, savedRes, notesRes] = await Promise.all([
-        sbClient
-          .from("playlists")
-          .select("id, name, description, is_public, created_at, updated_at, playlist_items(id, item_key, kind, video_id, list_id, start_seconds, title, channel, position, created_at)")
-          .order("updated_at", { ascending: false }),
-        sbClient
-          .from("saved_videos")
-          .select("id, item_key, kind, video_id, list_id, start_seconds, title, channel, is_public, created_at")
-          .order("created_at", { ascending: false }),
-        sbClient
-          .from("video_notes")
-          .select("item_key, content")
-      ]);
+    state.syncInFlight = (async () => {
+      await flushPendingNotes();
+      state.cloudStatus = "connecting";
+      state.cloudStatusText = "Syncing with Supabase...";
+      state.cloudErrorDetail = "";
+      updateCloudUI();
 
-      if (plRes.error) throw plRes.error;
-      if (savedRes.error) throw savedRes.error;
-
-      state.cloudPlaylists = (plRes.data || []).map(mapSupabasePlaylistRow);
-      state.cloudSaved = (savedRes.data || []).map(mapSupabaseSavedRow);
-
-      const cloudNoteKeys = new Set();
-      if (!notesRes.error && Array.isArray(notesRes.data)) {
-        notesRes.data.forEach(n => {
-          if (n.item_key && n.content) {
-            state.notes[n.item_key] = n.content;
-            cloudNoteKeys.add(n.item_key);
-          }
-        });
-      }
-
-      // Push any local-only study notes up once if not yet in cloud
-      const localOnlyNotes = Object.keys(state.notes).filter(k => !cloudNoteKeys.has(k) && state.notes[k].trim());
-      if (localOnlyNotes.length) {
-        await Promise.all(localOnlyNotes.map(k => (
-          sbClient.from("video_notes").upsert({
-            user_id: state.user.id,
-            item_key: k,
-            content: state.notes[k]
-          }, { onConflict: "user_id,item_key" })
-        )));
-      }
-
-      const migrated = await syncPendingLocalToSupabase({ silent: true });
-      if (migrated > 0) {
-        const [plRefetch, savedRefetch] = await Promise.all([
-          sbClient
+      try {
+        const [plRes, savedRes, notesRes] = await Promise.all([
+          runCloudQuery(() => sbClient
             .from("playlists")
             .select("id, name, description, is_public, created_at, updated_at, playlist_items(id, item_key, kind, video_id, list_id, start_seconds, title, channel, position, created_at)")
-            .order("updated_at", { ascending: false }),
-          sbClient
+            .order("updated_at", { ascending: false })),
+          runCloudQuery(() => sbClient
             .from("saved_videos")
             .select("id, item_key, kind, video_id, list_id, start_seconds, title, channel, is_public, created_at")
-            .order("created_at", { ascending: false })
+            .order("created_at", { ascending: false })),
+          runCloudQuery(() => sbClient
+            .from("video_notes")
+            .select("item_key, content"))
         ]);
-        if (!plRefetch.error) state.cloudPlaylists = (plRefetch.data || []).map(mapSupabasePlaylistRow);
-        if (!savedRefetch.error) state.cloudSaved = (savedRefetch.data || []).map(mapSupabaseSavedRow);
-      }
 
-      // Drop empty local-watch-later placeholder once cloud playlists are loaded
-      if (state.cloudPlaylists.length > 0 && state.localPlaylists.every(p => p.items.length === 0)) {
-        if (state.localPlaylists.length > 0) {
-          state.localPlaylists = [];
-          saveLocalStorage();
+        if (state.locked || !state.user) return;
+        if (plRes.error) throw plRes.error;
+        if (savedRes.error) throw savedRes.error;
+        if (notesRes.error) throw notesRes.error;
+
+        state.cloudPlaylists = (plRes.data || []).map(mapSupabasePlaylistRow);
+        state.cloudSaved = (savedRes.data || []).map(mapSupabaseSavedRow);
+
+        const cloudNotes = {};
+        if (Array.isArray(notesRes.data)) {
+          notesRes.data.forEach(n => {
+            if (n.item_key && n.content) {
+              cloudNotes[n.item_key] = n.content;
+            }
+          });
         }
-      }
+        state.dirtyNoteKeys.forEach(k => {
+          if (state.notes[k] && state.notes[k].trim()) {
+            cloudNotes[k] = state.notes[k];
+          } else {
+            delete cloudNotes[k];
+          }
+        });
+        state.notes = cloudNotes;
 
-      state.cloudStatus = "synced";
-      state.cloudStatusText = `${state.cloudPlaylists.length} playlist${state.cloudPlaylists.length === 1 ? "" : "s"}`;
+        const migrated = await syncPendingLocalToSupabase({ silent: true });
+        if (migrated > 0 && state.user && !state.locked) {
+          const [plRefetch, savedRefetch, notesRefetch] = await Promise.all([
+            runCloudQuery(() => sbClient
+              .from("playlists")
+              .select("id, name, description, is_public, created_at, updated_at, playlist_items(id, item_key, kind, video_id, list_id, start_seconds, title, channel, position, created_at)")
+              .order("updated_at", { ascending: false })),
+            runCloudQuery(() => sbClient
+              .from("saved_videos")
+              .select("id, item_key, kind, video_id, list_id, start_seconds, title, channel, is_public, created_at")
+              .order("created_at", { ascending: false })),
+            runCloudQuery(() => sbClient
+              .from("video_notes")
+              .select("item_key, content"))
+          ]);
+          if (plRefetch && !plRefetch.error) state.cloudPlaylists = (plRefetch.data || []).map(mapSupabasePlaylistRow);
+          if (savedRefetch && !savedRefetch.error) state.cloudSaved = (savedRefetch.data || []).map(mapSupabaseSavedRow);
+          if (notesRefetch && !notesRefetch.error && Array.isArray(notesRefetch.data)) {
+            const refreshedNotes = {};
+            notesRefetch.data.forEach(n => {
+              if (n.item_key && n.content) refreshedNotes[n.item_key] = n.content;
+            });
+            state.notes = refreshedNotes;
+          }
+        }
 
-      rebuildMergedLists();
-      updateCloudUI();
-      renderNowPlayingMeta();
-      renderNotesSection();
-      renderAllLists();
-      if (!silent) showToast("Playlists synced");
-    } catch (err) {
-      console.warn("Supabase fetch error:", err);
-      state.cloudStatus = "error";
-      state.cloudStatusText = "Offline (local mode)";
-      if (!state.cloudPlaylists.length && !state.localPlaylists.length) {
-        state.localPlaylists = [createDefaultLocalWatchLater()];
+        // Drop empty local-watch-later placeholder once cloud playlists are loaded
+        if (state.cloudPlaylists.length > 0 && state.localPlaylists.every(p => p.items.length === 0)) {
+          if (state.localPlaylists.length > 0) {
+            state.localPlaylists = [];
+          }
+        }
+
+        saveLocalStorage();
+        state.lastSyncedAt = Date.now();
+        state.cloudStatus = "synced";
+        state.cloudStatusText = `${state.cloudPlaylists.length} playlist${state.cloudPlaylists.length === 1 ? "" : "s"}`;
+
+        rebuildMergedLists();
+        updateCloudUI();
+        renderNowPlayingMeta();
+        renderNotesSection();
+        renderAllLists();
+        if (!silent) showToast("Synced");
+      } catch (err) {
+        console.warn("Supabase fetch error:", err);
+        state.cloudStatus = "error";
+        state.cloudErrorDetail = err && err.message ? err.message : "Network error";
+        state.cloudStatusText = "Sync error";
+        if (!state.cloudPlaylists.length && !state.localPlaylists.length) {
+          state.localPlaylists = [createDefaultLocalWatchLater()];
+        }
+        rebuildMergedLists();
+        updateCloudUI();
+        renderNowPlayingMeta();
+        renderAllLists();
+        if (!silent) showToast(`Sync failed: ${state.cloudErrorDetail}`);
+      } finally {
+        state.syncInFlight = null;
       }
-      rebuildMergedLists();
-      updateCloudUI();
-      renderNowPlayingMeta();
-      renderAllLists();
-      if (!silent) showToast("Offline — using local storage");
-    }
+    })();
+
+    return state.syncInFlight;
   }
 
   function updateCloudUI() {
@@ -832,11 +1182,17 @@
     cloudBtn.classList.toggle("is-synced", state.cloudStatus === "synced");
     cloudBtn.classList.toggle("is-syncing", state.cloudStatus === "connecting");
     cloudBtn.classList.toggle("is-error", state.cloudStatus === "error" || state.cloudStatus === "offline");
-    const statusLabel = state.cloudStatus === "synced"
-      ? "Synced — click to refresh"
-      : state.cloudStatus === "connecting"
-        ? "Syncing..."
+    let statusLabel = "Syncing...";
+    if (state.cloudStatus === "synced") {
+      const timeStr = state.lastSyncedAt
+        ? ` · ${new Date(state.lastSyncedAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}`
+        : "";
+      statusLabel = `Synced${timeStr} — click to refresh`;
+    } else if (state.cloudStatus === "error" || state.cloudStatus === "offline") {
+      statusLabel = state.cloudErrorDetail
+        ? `Sync error (${state.cloudErrorDetail}) — click to retry`
         : "Offline — click to retry";
+    }
     cloudBtn.title = statusLabel;
     cloudBtn.setAttribute("aria-label", statusLabel);
   }
@@ -963,14 +1319,8 @@
         if (updatedTitle) patch.title = updatedTitle;
         if (updatedChannel) patch.channel = updatedChannel;
 
-        sbClient.from("playlist_items")
-          .update(patch)
-          .eq("item_key", key)
-          .then(() => {});
-        sbClient.from("saved_videos")
-          .update(patch)
-          .eq("item_key", key)
-          .then(() => {});
+        runCloudQuery(() => sbClient.from("playlist_items").update(patch).eq("item_key", key));
+        runCloudQuery(() => sbClient.from("saved_videos").update(patch).eq("item_key", key));
       }
     }
   }
@@ -1148,10 +1498,12 @@
     if (sbClient && state.user) {
       const existing = state.cloudSaved.find(s => s.key === item.key);
       if (existing) {
-        const { error } = await sbClient
-          .from("saved_videos")
-          .delete()
-          .eq("id", existing.id);
+        const { error } = await runCloudQuery(() => (
+          sbClient
+            .from("saved_videos")
+            .delete()
+            .eq("id", existing.id)
+        ));
         if (!error) {
           state.cloudSaved = state.cloudSaved.filter(s => s.id !== existing.id);
           rebuildMergedLists();
@@ -1160,33 +1512,46 @@
           showToast("Removed from Saved");
           return;
         }
+        state.cloudStatus = "error";
+        state.cloudErrorDetail = error.message || "Delete failed";
+        updateCloudUI();
+        showToast(`Could not remove from cloud: ${state.cloudErrorDetail}`);
+        return;
       } else {
-        const { data, error } = await sbClient
-          .from("saved_videos")
-          .upsert({
-            user_id: state.user.id,
-            item_key: item.key,
-            kind: item.kind,
-            video_id: item.videoId || "",
-            list_id: item.listId || "",
-            start_seconds: item.startSeconds || 0,
-            title: item.title,
-            channel: item.channel || "YouTube",
-            is_public: true
-          }, { onConflict: "user_id,item_key" })
-          .select("*")
-          .single();
+        const { data, error } = await runCloudQuery(() => (
+          sbClient
+            .from("saved_videos")
+            .upsert({
+              user_id: state.user.id,
+              item_key: item.key,
+              kind: item.kind,
+              video_id: item.videoId || "",
+              list_id: item.listId || "",
+              start_seconds: item.startSeconds || 0,
+              title: item.title,
+              channel: item.channel || "YouTube",
+              is_public: true
+            }, { onConflict: "user_id,item_key" })
+            .select("*")
+            .single()
+        ));
         if (!error && data) {
           state.cloudSaved = state.cloudSaved.filter(s => s.key !== item.key);
           state.cloudSaved.unshift(mapSupabaseSavedRow(data));
           state.localSaved = state.localSaved.filter(s => s.key !== item.key);
+          state.cloudStatus = "synced";
+          state.lastSyncedAt = Date.now();
           saveLocalStorage();
+          updateCloudUI();
           rebuildMergedLists();
           renderNowPlayingMeta();
           renderAllLists();
           showToast("Saved to Library");
           return;
         }
+        state.cloudStatus = "error";
+        state.cloudErrorDetail = (error && error.message) || "Save failed";
+        updateCloudUI();
       }
     }
 
@@ -1196,7 +1561,7 @@
       showToast("Removed from Saved");
     } else {
       state.localSaved.unshift({ ...item, source: "local", addedAt: Date.now() });
-      showToast("Saved locally (offline)");
+      showToast("Saved locally (sync pending)");
     }
     saveLocalStorage();
     rebuildMergedLists();
@@ -1264,35 +1629,39 @@
     const cleanInitial = initialItem ? sanitizeStoredItem(initialItem) : null;
 
     if (sbClient && state.user) {
-      const { data, error } = await sbClient
-        .from("playlists")
-        .insert({
-          user_id: state.user.id,
-          name: cleanName,
-          description: cleanDesc,
-          is_public: true
-        })
-        .select("id, name, description, is_public, created_at, updated_at")
-        .single();
+      const { data, error } = await runCloudQuery(() => (
+        sbClient
+          .from("playlists")
+          .insert({
+            user_id: state.user.id,
+            name: cleanName,
+            description: cleanDesc,
+            is_public: true
+          })
+          .select("id, name, description, is_public, created_at, updated_at")
+          .single()
+      ));
 
       if (!error && data) {
         const newPl = mapSupabasePlaylistRow({ ...data, playlist_items: [] });
         if (cleanInitial) {
-          const { data: itemRow, error: itemErr } = await sbClient
-            .from("playlist_items")
-            .insert({
-              playlist_id: newPl.dbId,
-              item_key: cleanInitial.key,
-              kind: cleanInitial.kind,
-              video_id: cleanInitial.videoId || "",
-              list_id: cleanInitial.listId || "",
-              start_seconds: cleanInitial.startSeconds || 0,
-              title: cleanInitial.title,
-              channel: cleanInitial.channel || "YouTube",
-              position: 0
-            })
-            .select("*")
-            .single();
+          const { data: itemRow, error: itemErr } = await runCloudQuery(() => (
+            sbClient
+              .from("playlist_items")
+              .insert({
+                playlist_id: newPl.dbId,
+                item_key: cleanInitial.key,
+                kind: cleanInitial.kind,
+                video_id: cleanInitial.videoId || "",
+                list_id: cleanInitial.listId || "",
+                start_seconds: cleanInitial.startSeconds || 0,
+                title: cleanInitial.title,
+                channel: cleanInitial.channel || "YouTube",
+                position: 0
+              })
+              .select("*")
+              .single()
+          ));
 
           if (!itemErr && itemRow) {
             newPl.items.push({
@@ -1307,11 +1676,19 @@
 
         state.cloudPlaylists.unshift(newPl);
         state.activePlaylistId = newPl.id;
+        state.cloudStatus = "synced";
+        state.lastSyncedAt = Date.now();
+        updateCloudUI();
         rebuildMergedLists();
         renderPlaylistViews();
         renderAllLists();
         return newPl;
       }
+
+      state.cloudStatus = "error";
+      state.cloudErrorDetail = (error && error.message) || "Create failed";
+      updateCloudUI();
+      showToast("Saved locally (cloud sync pending)");
     }
 
     const localPl = {
@@ -1341,15 +1718,19 @@
     const cleanDesc = (description || "").trim().slice(0, 240);
 
     if (pl.source === "cloud" && sbClient && state.user) {
-      const { error } = await sbClient
-        .from("playlists")
-        .update({ name: cleanName, description: cleanDesc, is_public: true })
-        .eq("id", pl.dbId);
+      const { error } = await runCloudQuery(() => (
+        sbClient
+          .from("playlists")
+          .update({ name: cleanName, description: cleanDesc, is_public: true })
+          .eq("id", pl.dbId)
+      ));
 
       if (error) {
         showToast(`Could not update playlist: ${error.message}`);
         return false;
       }
+      state.lastSyncedAt = Date.now();
+      updateCloudUI();
     }
 
     pl.name = cleanName;
@@ -1367,16 +1748,20 @@
     if (!pl) return;
 
     if (pl.source === "cloud" && sbClient && state.user) {
-      const { error } = await sbClient
-        .from("playlists")
-        .delete()
-        .eq("id", pl.dbId);
+      const { error } = await runCloudQuery(() => (
+        sbClient
+          .from("playlists")
+          .delete()
+          .eq("id", pl.dbId)
+      ));
 
       if (error) {
         showToast(`Could not delete playlist: ${error.message}`);
         return;
       }
       state.cloudPlaylists = state.cloudPlaylists.filter(p => p.id !== pl.id);
+      state.lastSyncedAt = Date.now();
+      updateCloudUI();
     } else {
       state.localPlaylists = state.localPlaylists.filter(p => p.id !== pl.id);
       saveLocalStorage();
@@ -1398,38 +1783,44 @@
 
     if (pl.source === "cloud" && sbClient && state.user) {
       if (idx >= 0) {
-        const { error } = await sbClient
-          .from("playlist_items")
-          .delete()
-          .eq("playlist_id", pl.dbId)
-          .eq("item_key", clean.key);
+        const { error } = await runCloudQuery(() => (
+          sbClient
+            .from("playlist_items")
+            .delete()
+            .eq("playlist_id", pl.dbId)
+            .eq("item_key", clean.key)
+        ));
         if (error) {
           showToast(`Could not remove video: ${error.message}`);
           return null;
         }
         pl.items.splice(idx, 1);
         pl.updatedAt = Date.now();
-        await sbClient.from("playlists").update({ updated_at: new Date().toISOString() }).eq("id", pl.dbId);
+        await runCloudQuery(() => sbClient.from("playlists").update({ updated_at: new Date().toISOString() }).eq("id", pl.dbId));
+        state.lastSyncedAt = Date.now();
+        updateCloudUI();
         renderPlaylistViews();
         renderAllLists();
         return false;
       } else {
         const position = pl.items.length;
-        const { data, error } = await sbClient
-          .from("playlist_items")
-          .upsert({
-            playlist_id: pl.dbId,
-            item_key: clean.key,
-            kind: clean.kind,
-            video_id: clean.videoId || "",
-            list_id: clean.listId || "",
-            start_seconds: clean.startSeconds || 0,
-            title: clean.title,
-            channel: clean.channel || "YouTube",
-            position
-          }, { onConflict: "playlist_id,item_key" })
-          .select("*")
-          .single();
+        const { data, error } = await runCloudQuery(() => (
+          sbClient
+            .from("playlist_items")
+            .upsert({
+              playlist_id: pl.dbId,
+              item_key: clean.key,
+              kind: clean.kind,
+              video_id: clean.videoId || "",
+              list_id: clean.listId || "",
+              start_seconds: clean.startSeconds || 0,
+              title: clean.title,
+              channel: clean.channel || "YouTube",
+              position
+            }, { onConflict: "playlist_id,item_key" })
+            .select("*")
+            .single()
+        ));
 
         if (error) {
           showToast(`Could not save video: ${error.message}`);
@@ -1443,7 +1834,9 @@
           position
         });
         pl.updatedAt = Date.now();
-        await sbClient.from("playlists").update({ updated_at: new Date().toISOString() }).eq("id", pl.dbId);
+        await runCloudQuery(() => sbClient.from("playlists").update({ updated_at: new Date().toISOString() }).eq("id", pl.dbId));
+        state.lastSyncedAt = Date.now();
+        updateCloudUI();
         renderPlaylistViews();
         renderAllLists();
         return true;
@@ -1478,10 +1871,12 @@
 
     if (pl.source === "cloud" && sbClient && state.user) {
       await Promise.all(pl.items.map((it, i) => (
-        sbClient.from("playlist_items")
-          .update({ position: i })
-          .eq("playlist_id", pl.dbId)
-          .eq("item_key", it.key)
+        runCloudQuery(() => (
+          sbClient.from("playlist_items")
+            .update({ position: i })
+            .eq("playlist_id", pl.dbId)
+            .eq("item_key", it.key)
+        ))
       )));
     } else {
       saveLocalStorage();
@@ -2240,20 +2635,34 @@
   }
 
   function scheduleNoteSave(itemKey, content) {
-    if (!sbClient || !state.user || !itemKey) return;
+    if (!itemKey) return;
+    markDirtyNote(itemKey);
+    saveLocalStorage();
+    if (!sbClient || !state.user) return;
     const prev = noteSyncTimers.get(itemKey);
     if (prev) clearTimeout(prev);
     const timer = setTimeout(async () => {
       noteSyncTimers.delete(itemKey);
-      if (!state.user) return;
-      if (!content.trim()) {
-        await sbClient.from("video_notes").delete().eq("item_key", itemKey);
-      } else {
-        await sbClient.from("video_notes").upsert({
+      if (!state.user || state.locked) return;
+      const res = await runCloudQuery(() => {
+        if (!content.trim()) {
+          return sbClient.from("video_notes").delete().eq("item_key", itemKey);
+        }
+        return sbClient.from("video_notes").upsert({
           user_id: state.user.id,
           item_key: itemKey,
           content
         }, { onConflict: "user_id,item_key" });
+      });
+      if (res && !res.error) {
+        clearDirtyNote(itemKey);
+        state.lastSyncedAt = Date.now();
+        if (state.cloudStatus === "error") state.cloudStatus = "synced";
+        updateCloudUI();
+      } else if (res && res.error) {
+        state.cloudStatus = "error";
+        state.cloudErrorDetail = res.error.message || "Note sync failed";
+        updateCloudUI();
       }
     }, 650);
     noteSyncTimers.set(itemKey, timer);
@@ -2516,8 +2925,8 @@
           saveLocalStorage();
 
           if (sbClient && state.user && state.cloudStatus !== "offline") {
-            await sbClient.from("playlist_items").update({ title: clean }).eq("item_key", state.current.key);
-            await sbClient.from("saved_videos").update({ title: clean }).eq("item_key", state.current.key);
+            await runCloudQuery(() => sbClient.from("playlist_items").update({ title: clean }).eq("item_key", state.current.key));
+            await runCloudQuery(() => sbClient.from("saved_videos").update({ title: clean }).eq("item_key", state.current.key));
           }
 
           renderNowPlayingMeta();
@@ -3037,6 +3446,7 @@
             Object.keys(parsed.notes).forEach(k => {
               if (!state.notes[k] && typeof parsed.notes[k] === "string" && parsed.notes[k].trim()) {
                 state.notes[k] = parsed.notes[k].slice(0, 12000);
+                markDirtyNote(k);
               }
             });
           }
@@ -3122,6 +3532,36 @@
           e.preventDefault();
           seekToSeconds(state.ytPlayer.getCurrentTime() + (key === "ArrowRight" ? 5 : 10));
         }
+      }
+    });
+
+    // Cross-device auto-sync on tab return or reconnect
+    document.addEventListener("visibilitychange", () => {
+      if (document.visibilityState === "visible" && !state.locked && state.user) {
+        if (Date.now() - state.lastSyncedAt > 15000) {
+          loadCloudData({ silent: true });
+        }
+      }
+    });
+
+    window.addEventListener("online", () => {
+      if (!state.locked && state.user) {
+        loadCloudData({ silent: true });
+      }
+    });
+
+    // Cross-tab lock/unlock sync within the same browser
+    window.addEventListener("storage", async (e) => {
+      if (!e.key || (!e.key.includes("auth-token") && e.key !== AUTH_STORAGE_KEY)) return;
+      if (!e.newValue && !state.locked) {
+        lockHub({ skipSignOut: true, clearLocalCache: false });
+      } else if (e.newValue && state.locked && sbClient && sbClient.auth) {
+        try {
+          const { data } = await sbClient.auth.getSession();
+          if (data && data.session && data.session.user && data.session.user.email === OWNER_EMAIL) {
+            await enterUnlockedHub(data.session.user);
+          }
+        } catch (err) {}
       }
     });
   }
@@ -3235,12 +3675,31 @@
       const { data: sessionData } = await sbClient.auth.getSession();
       if (sessionData && sessionData.session) {
         setLockChecking(true);
-        const { data: userData, error } = await sbClient.auth.getUser();
-        if (!error && userData && userData.user && userData.user.email === OWNER_EMAIL) {
-          await enterUnlockedHub(userData.user);
-          return;
+        const revealFallback = setTimeout(() => setLockChecking(false), 1600);
+        try {
+          if (sessionData.session.expires_at && sessionData.session.expires_at * 1000 < Date.now() + 60000) {
+            await refreshOwnerSession();
+          }
+          const { data: userData, error } = await sbClient.auth.getUser();
+          if (!error && userData && userData.user && userData.user.email === OWNER_EMAIL) {
+            await enterUnlockedHub(userData.user);
+            return;
+          }
+          if (error && isAuthError(error)) {
+            const refreshed = await refreshOwnerSession();
+            if (refreshed && state.user && state.user.email === OWNER_EMAIL) {
+              await enterUnlockedHub(state.user);
+              return;
+            }
+            await sbClient.auth.signOut({ scope: "local" }).catch(() => {});
+          } else if (sessionData.session.user && sessionData.session.user.email === OWNER_EMAIL) {
+            // Transient network error while holding a valid local session — open offline-capable hub
+            await enterUnlockedHub(sessionData.session.user);
+            return;
+          }
+        } finally {
+          clearTimeout(revealFallback);
         }
-        await sbClient.auth.signOut({ scope: "local" }).catch(() => {});
       }
     } catch (e) {
       console.warn("Session check failed:", e);
