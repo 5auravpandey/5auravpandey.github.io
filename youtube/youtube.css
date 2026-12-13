@@ -153,26 +153,18 @@ textarea:focus-visible {
 }
 
 .yt-brand-text {
-  font-size: 16px;
+  font-size: 15.5px;
   font-weight: 600;
 }
 
-.yt-brand-sep {
-  color: var(--yt-text-muted);
-  opacity: 0.45;
-  font-size: 13px;
+.yt-back-home {
+  width: 28px;
+  height: 28px;
+  border-color: transparent;
 }
 
-.yt-brand-home {
-  font-size: 12.5px;
-  font-weight: 500;
-  color: var(--yt-text-muted);
-  text-decoration: none;
-  transition: color 0.15s ease;
-}
-
-.yt-brand-home:hover {
-  color: var(--yt-text);
+.yt-back-home:hover {
+  border-color: var(--yt-border);
 }
 
 /* Search / Paste URL Omnibar */
@@ -315,20 +307,16 @@ textarea:focus-visible {
   flex-shrink: 0;
 }
 
-.yt-cloud-pill {
-  color: var(--yt-text-muted);
-}
-
-.yt-cloud-pill.is-synced .yt-cloud-dot {
+.yt-cloud-btn.is-synced .yt-cloud-dot {
   background: #22c55e;
   box-shadow: 0 0 6px rgba(34, 197, 94, 0.45);
 }
 
-.yt-cloud-pill.is-syncing .yt-cloud-dot {
+.yt-cloud-btn.is-syncing .yt-cloud-dot {
   background: #f59e0b;
 }
 
-.yt-cloud-pill.is-error .yt-cloud-dot {
+.yt-cloud-btn.is-error .yt-cloud-dot {
   background: #ef4444;
 }
 
@@ -424,7 +412,7 @@ textarea:focus-visible {
   border: 0;
 }
 
-/* Minimal Calm Empty Stage */
+/* Silent Minimal Empty Stage */
 .yt-empty-stage {
   position: absolute;
   inset: 0;
@@ -433,8 +421,8 @@ textarea:focus-visible {
   align-items: center;
   justify-content: center;
   text-align: center;
-  padding: 28px;
-  background: radial-gradient(ellipse at top, rgba(225, 29, 72, 0.08), transparent 60%), var(--yt-surface);
+  padding: 24px;
+  background: radial-gradient(ellipse at top, rgba(225, 29, 72, 0.06), transparent 62%), var(--yt-surface);
   z-index: 2;
 }
 
@@ -442,62 +430,30 @@ textarea:focus-visible {
   display: none;
 }
 
-.yt-empty-icon {
-  width: 52px;
-  height: 38px;
-  border-radius: 11px;
+.yt-empty-icon-btn {
+  width: 60px;
+  height: 44px;
+  border-radius: 14px;
   background: rgba(225, 29, 72, 0.14);
-  border: 1px solid rgba(225, 29, 72, 0.3);
+  border: 1px solid rgba(225, 29, 72, 0.28);
   color: var(--yt-brand-red);
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  margin-bottom: 14px;
+  cursor: pointer;
+  transition: transform 0.16s ease, background-color 0.16s ease;
 }
 
-.yt-empty-stage h1 {
-  margin: 0 0 6px;
-  font-size: 21px;
-  font-weight: 600;
-  letter-spacing: -0.025em;
-}
-
-.yt-empty-stage p {
-  margin: 0 0 18px;
-  max-width: 440px;
-  color: var(--yt-text-muted);
-  font-size: 13.5px;
-}
-
-.yt-stage-quick-form {
-  display: flex;
-  gap: 8px;
-  width: 100%;
-  max-width: 460px;
-}
-
-.yt-stage-quick-form input {
-  flex: 1;
-  min-width: 0;
-  height: 38px;
-  padding: 0 16px;
-  border-radius: 999px;
-  border: 1px solid var(--yt-border-strong);
-  background: var(--yt-bg);
-  color: var(--yt-text);
-  font-size: 13.5px;
-}
-
-.yt-stage-quick-form input:focus {
-  outline: none;
-  border-color: var(--yt-text-muted);
+.yt-empty-icon-btn:hover {
+  transform: scale(1.06);
+  background: rgba(225, 29, 72, 0.2);
 }
 
 .yt-resume-card {
-  margin-top: 18px;
+  margin-top: 20px;
   width: 100%;
-  max-width: 460px;
-  padding: 8px 10px 8px 8px;
+  max-width: 380px;
+  padding: 7px 10px 7px 7px;
   border-radius: 12px;
   background: var(--yt-surface-2);
   border: 1px solid var(--yt-border);
@@ -595,25 +551,56 @@ textarea:focus-visible {
   border-bottom: 1px solid var(--yt-border);
 }
 
-.yt-watch-heading-wrap {
+.yt-watch-title-row {
   display: flex;
-  flex-direction: column;
-  gap: 3px;
+  align-items: center;
+  gap: 8px;
 }
 
 .yt-watch-title {
   margin: 0;
-  font-size: 19px;
+  font-size: 18px;
   font-weight: 600;
   line-height: 1.35;
   letter-spacing: -0.02em;
 }
 
+.yt-subtle-icon-btn {
+  width: 26px;
+  height: 26px;
+  border-radius: 50%;
+  border: none;
+  background: transparent;
+  color: var(--yt-text-muted);
+  font-size: 13px;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  opacity: 0.45;
+  transition: opacity 0.14s ease, background-color 0.14s ease, color 0.14s ease;
+}
+
+.yt-watch-title-row:hover .yt-subtle-icon-btn,
+.yt-subtle-icon-btn:focus-visible {
+  opacity: 1;
+}
+
+.yt-subtle-icon-btn:hover {
+  background: var(--yt-surface-2);
+  color: var(--yt-text);
+}
+
 .yt-watch-subline {
+  margin-top: 2px;
   display: flex;
   align-items: center;
   gap: 10px;
   flex-wrap: wrap;
+}
+
+.yt-watch-subline[hidden] {
+  display: none;
 }
 
 .yt-watch-channel {
@@ -718,7 +705,7 @@ textarea:focus-visible {
 }
 
 .yt-chip-btn {
-  height: 31px;
+  height: 30px;
   padding: 0 11px;
   border-radius: 999px;
   border: 1px solid var(--yt-border);
@@ -732,6 +719,10 @@ textarea:focus-visible {
   text-decoration: none;
   color: var(--yt-text);
   transition: background-color 0.14s ease, border-color 0.14s ease;
+}
+
+.yt-chip-btn[hidden] {
+  display: none;
 }
 
 .yt-chip-btn:hover:not(:disabled) {
@@ -1228,16 +1219,22 @@ textarea:focus-visible {
 
 .yt-card-actions {
   margin-top: auto;
-  padding-top: 6px;
+  padding-top: 4px;
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 6px;
+  gap: 4px;
+}
+
+.yt-card-action-group {
+  display: flex;
+  align-items: center;
+  gap: 2px;
 }
 
 .yt-mini-btn {
-  padding: 4px 9px;
-  border-radius: 7px;
+  padding: 4px 8px;
+  border-radius: 6px;
   border: 1px solid var(--yt-border);
   background: transparent;
   font-size: 11.5px;
@@ -1245,6 +1242,28 @@ textarea:focus-visible {
   color: var(--yt-text-muted);
   cursor: pointer;
   transition: background-color 0.14s ease, color 0.14s ease, border-color 0.14s ease;
+}
+
+.yt-ghost-btn {
+  padding: 3px 7px;
+  border-radius: 6px;
+  border: none;
+  background: transparent;
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--yt-text-muted);
+  cursor: pointer;
+  transition: background-color 0.14s ease, color 0.14s ease;
+}
+
+.yt-ghost-btn:hover:not(:disabled) {
+  background: var(--yt-surface-2);
+  color: var(--yt-text);
+}
+
+.yt-ghost-btn:disabled {
+  opacity: 0.3;
+  cursor: not-allowed;
 }
 
 .yt-mini-btn:hover:not(:disabled) {
@@ -1273,8 +1292,12 @@ textarea:focus-visible {
 
 .yt-sidebar-tabs {
   display: grid;
-  grid-template-columns: repeat(4, 1fr);
+  grid-template-columns: repeat(2, 1fr);
   border-bottom: 1px solid var(--yt-border);
+}
+
+.yt-sidebar-toolbar[hidden] {
+  display: none;
 }
 
 .yt-side-tab {
@@ -1750,9 +1773,7 @@ textarea:focus-visible {
     gap: 8px;
   }
 
-  .yt-brand-sep,
-  .yt-brand-home,
-  #yt-btn-shortcuts {
+  .yt-back-home {
     display: none;
   }
 
@@ -1777,15 +1798,7 @@ textarea:focus-visible {
     display: none;
   }
 
-  .yt-empty-stage h1 {
-    font-size: 18px;
-  }
-
-  .yt-stage-quick-form {
-    flex-direction: column;
-  }
-
   .yt-watch-title {
-    font-size: 17px;
+    font-size: 16.5px;
   }
 }

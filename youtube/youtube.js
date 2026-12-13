@@ -661,24 +661,17 @@
 
   function updateCloudUI() {
     const cloudBtn = document.getElementById("yt-btn-cloud-sync");
-    const cloudLabel = document.getElementById("yt-cloud-label");
-    const notesHint = document.getElementById("yt-notes-saved-hint");
-
-    if (cloudBtn) {
-      cloudBtn.classList.toggle("is-synced", state.cloudStatus === "synced");
-      cloudBtn.classList.toggle("is-syncing", state.cloudStatus === "connecting");
-      cloudBtn.classList.toggle("is-error", state.cloudStatus === "error" || state.cloudStatus === "offline");
-    }
-
-    if (cloudLabel) {
-      if (state.cloudStatus === "synced") cloudLabel.textContent = "Synced";
-      else if (state.cloudStatus === "connecting") cloudLabel.textContent = "Syncing";
-      else cloudLabel.textContent = "Offline";
-    }
-
-    if (notesHint) {
-      notesHint.textContent = state.cloudStatus === "synced" ? "Synced" : "Saved locally";
-    }
+    if (!cloudBtn) return;
+    cloudBtn.classList.toggle("is-synced", state.cloudStatus === "synced");
+    cloudBtn.classList.toggle("is-syncing", state.cloudStatus === "connecting");
+    cloudBtn.classList.toggle("is-error", state.cloudStatus === "error" || state.cloudStatus === "offline");
+    const statusLabel = state.cloudStatus === "synced"
+      ? "Synced — click to refresh"
+      : state.cloudStatus === "connecting"
+        ? "Syncing..."
+        : "Offline — click to retry";
+    cloudBtn.title = statusLabel;
+    cloudBtn.setAttribute("aria-label", statusLabel);
   }
 
   /* ========================================================================
@@ -817,19 +810,23 @@
 
   function updatePlaylistPosition(player) {
     const posEl = document.getElementById("yt-now-playlist-pos");
+    const sublineEl = document.getElementById("yt-watch-subline");
+    const channelEl = document.getElementById("yt-now-channel");
     if (!posEl || !player) return;
     try {
       if (typeof player.getPlaylist === "function" && typeof player.getPlaylistIndex === "function") {
         const list = player.getPlaylist();
         const idx = player.getPlaylistIndex();
         if (Array.isArray(list) && list.length > 1 && idx >= 0) {
-          posEl.textContent = `Track ${idx + 1} / ${list.length}`;
+          posEl.textContent = `${idx + 1} / ${list.length}`;
           posEl.hidden = false;
+          if (sublineEl) sublineEl.hidden = false;
           return;
         }
       }
     } catch (e) {}
     posEl.hidden = true;
+    if (sublineEl && channelEl) sublineEl.hidden = channelEl.hidden;
   }
 
   function capturePlayerMetadata(player, item) {
@@ -841,8 +838,13 @@
           if (state.current && state.current.key === item.key) {
             const titleEl = document.getElementById("yt-now-title");
             const channelEl = document.getElementById("yt-now-channel");
+            const sublineEl = document.getElementById("yt-watch-subline");
             if (titleEl) titleEl.textContent = data.title;
-            if (channelEl && data.author) channelEl.textContent = data.author;
+            if (channelEl && data.author) {
+              channelEl.textContent = data.author;
+              channelEl.hidden = false;
+              if (sublineEl) sublineEl.hidden = false;
+            }
             document.title = `${data.title} — YouTube • sauravpandey.me`;
           }
         } else {
@@ -1444,17 +1446,23 @@
     document.title = `${item.title} — YouTube • sauravpandey.me`;
 
     const titleEl = document.getElementById("yt-now-title");
+    const sublineEl = document.getElementById("yt-watch-subline");
     const channelEl = document.getElementById("yt-now-channel");
     const saveBtn = document.getElementById("yt-btn-save");
     const prevBtn = document.getElementById("yt-btn-prev");
     const nextBtn = document.getElementById("yt-btn-next");
-    const openYtLink = document.getElementById("yt-btn-open-yt");
     const posEl = document.getElementById("yt-now-playlist-pos");
 
+    const hasChannel = Boolean(item.channel && item.channel !== "YouTube");
     if (posEl && item.kind !== "playlist" && !item.listId) posEl.hidden = true;
     if (titleEl) titleEl.textContent = item.title;
-    if (channelEl) channelEl.textContent = item.channel || "YouTube";
-    if (openYtLink) openYtLink.href = getWatchUrl(item);
+    if (channelEl) {
+      channelEl.textContent = hasChannel ? item.channel : "";
+      channelEl.hidden = !hasChannel;
+    }
+    if (sublineEl) {
+      sublineEl.hidden = !hasChannel && (!posEl || posEl.hidden);
+    }
 
     const isSaved = state.saved.some(s => s.key === item.key);
     if (saveBtn) {
@@ -1463,8 +1471,15 @@
     }
 
     const qIdx = state.queue.findIndex(q => q.key === item.key);
-    if (prevBtn) prevBtn.disabled = !(qIdx > 0);
-    if (nextBtn) nextBtn.disabled = !(state.queue.length > 0 && (qIdx === -1 || qIdx < state.queue.length - 1));
+    const hasQueueNav = state.queue.length > 1;
+    if (prevBtn) {
+      prevBtn.hidden = !hasQueueNav;
+      prevBtn.disabled = !(qIdx > 0);
+    }
+    if (nextBtn) {
+      nextBtn.hidden = !hasQueueNav;
+      nextBtn.disabled = !(hasQueueNav && (qIdx === -1 || qIdx < state.queue.length - 1));
+    }
 
     renderQuickPlaylistBar();
   }
@@ -1507,9 +1522,7 @@
 
     if (preview) {
       const firstLine = noteText.trim().split(/\r?\n/)[0] || "";
-      preview.textContent = firstLine
-        ? firstLine.slice(0, 90)
-        : "Add notes or timestamps...";
+      preview.textContent = firstLine ? firstLine.slice(0, 90) : "";
     }
 
     if (body && toggleBtn) {
@@ -1559,6 +1572,7 @@
     const { allowDelete = true, playlistMode = false, canEditTrack = true, index = 0, total = 0 } = options;
     const isPlaying = state.current && state.current.key === item.key;
     const isSaved = state.saved.some(s => s.key === item.key);
+    const hasChannel = Boolean(item.channel && item.channel !== "YouTube");
     return `
       <article class="yt-video-card ${isPlaying ? "is-playing" : ""}" data-key="${escapeHTML(item.key)}" data-index="${index}">
         <button type="button" class="yt-thumb-btn" data-action="play" title="Watch ${escapeHTML(item.title)}">
@@ -1566,19 +1580,19 @@
         </button>
         <div class="yt-card-body">
           <h3 class="yt-card-title" data-action="play" title="${escapeHTML(item.title)}">${escapeHTML(item.title)}</h3>
-          <div class="yt-card-meta">${escapeHTML(item.channel || "YouTube")}</div>
+          ${hasChannel ? `<div class="yt-card-meta">${escapeHTML(item.channel)}</div>` : ""}
           <div class="yt-card-actions">
-            <div style="display: flex; gap: 6px; flex-wrap: wrap;">
-              <button type="button" class="yt-mini-btn" data-action="enqueue">+ Queue</button>
-              <button type="button" class="yt-mini-btn" data-action="add-playlist">+ Playlist</button>
-              ${!playlistMode ? `<button type="button" class="yt-mini-btn" data-action="toggle-save">${isSaved ? "★" : "☆"}</button>` : ""}
+            <div class="yt-card-action-group">
+              <button type="button" class="yt-ghost-btn" data-action="enqueue" title="Add to queue">+ Queue</button>
+              <button type="button" class="yt-ghost-btn" data-action="add-playlist" title="Save to playlist">List</button>
+              ${!playlistMode ? `<button type="button" class="yt-ghost-btn" data-action="toggle-save" title="${isSaved ? "Remove bookmark" : "Save"}">${isSaved ? "★" : "☆"}</button>` : ""}
             </div>
-            <div style="display: flex; gap: 4px;">
+            <div class="yt-card-action-group">
               ${playlistMode && canEditTrack ? `
-                <button type="button" class="yt-mini-btn" data-action="move-up" title="Move left/up" ${index === 0 ? "disabled" : ""}>&#8592;</button>
-                <button type="button" class="yt-mini-btn" data-action="move-down" title="Move right/down" ${index === total - 1 ? "disabled" : ""}>&#8594;</button>
+                <button type="button" class="yt-ghost-btn" data-action="move-up" title="Move left" ${index === 0 ? "disabled" : ""}>&#8592;</button>
+                <button type="button" class="yt-ghost-btn" data-action="move-down" title="Move right" ${index === total - 1 ? "disabled" : ""}>&#8594;</button>
               ` : ""}
-              ${allowDelete && (!playlistMode || canEditTrack) ? `<button type="button" class="yt-mini-btn" data-action="delete" title="Remove">&times;</button>` : ""}
+              ${allowDelete && (!playlistMode || canEditTrack) ? `<button type="button" class="yt-ghost-btn" data-action="delete" title="Remove">&times;</button>` : ""}
             </div>
           </div>
         </div>
@@ -1629,10 +1643,10 @@
               </button>
               <div class="yt-playlist-card-body">
                 <h3 class="yt-card-title" data-pl-action="open">${escapeHTML(pl.name)}</h3>
-                <div class="yt-card-meta">${escapeHTML(pl.description || countLabel)}</div>
+                ${pl.description ? `<div class="yt-card-meta">${escapeHTML(pl.description)}</div>` : ""}
                 <div class="yt-card-actions">
-                  <button type="button" class="yt-mini-btn" data-pl-action="play-all">&#9654; Play</button>
-                  <button type="button" class="yt-mini-btn" data-pl-action="share" title="Copy link">Share</button>
+                  <button type="button" class="yt-ghost-btn" data-pl-action="play-all">&#9654; Play</button>
+                  <button type="button" class="yt-ghost-btn" data-pl-action="share" title="Copy link">Share</button>
                 </div>
               </div>
             </article>
@@ -1681,82 +1695,36 @@
 
   function renderSidebar() {
     const listEl = document.getElementById("yt-sidebar-list");
+    const toolbar = document.getElementById("yt-sidebar-toolbar");
     const statusEl = document.getElementById("yt-sidebar-status");
     const clearBtn = document.getElementById("yt-btn-clear-side");
     const shuffleBtn = document.getElementById("yt-btn-shuffle-queue");
-    const newPlBtn = document.getElementById("yt-btn-new-playlist-side");
 
     const qCount = document.getElementById("yt-queue-count");
-    const pCount = document.getElementById("yt-playlists-count");
-    const sCount = document.getElementById("yt-saved-count");
     const hCount = document.getElementById("yt-history-count");
     if (qCount) qCount.textContent = String(state.queue.length);
-    if (pCount) pCount.textContent = String(state.playlists.length);
-    if (sCount) sCount.textContent = String(state.saved.length);
     if (hCount) hCount.textContent = String(state.history.length);
 
     if (!listEl) return;
 
-    const tab = state.activeSideTab;
-    if (newPlBtn) newPlBtn.hidden = tab !== "playlists";
-
-    if (tab === "playlists") {
-      if (statusEl) statusEl.textContent = state.playlists.length ? `${state.playlists.length} playlist(s)` : "No playlists yet";
-      if (clearBtn) clearBtn.hidden = true;
-      if (shuffleBtn) shuffleBtn.hidden = true;
-
-      if (!state.playlists.length) {
-        listEl.innerHTML = `<div class="yt-side-empty">Click "+ New" to create a playlist.</div>`;
-        return;
-      }
-
-      listEl.innerHTML = state.playlists.map(pl => {
-        const cover = getPlaylistCoverUrl(pl);
-        const isSelected = String(state.activePlaylistId) === String(pl.id);
-        const canEdit = isOwnerOfPlaylist(pl);
-        return `
-          <div class="yt-side-item ${isSelected ? "is-active" : ""}" data-playlist-id="${escapeHTML(pl.id)}">
-            <button type="button" class="yt-side-thumb" data-pl-action="play-all" title="Play ${escapeHTML(pl.name)}">
-              ${cover ? `<img src="${escapeHTML(cover)}" alt="${escapeHTML(pl.name)}" loading="lazy" class="yt-thumb-img">` : `<div class="yt-thumb-fallback"><span>&#9776;</span></div>`}
-              <span class="yt-thumb-badge">${pl.items.length}</span>
-            </button>
-            <div class="yt-side-info">
-              <div class="yt-side-title" data-pl-action="open" title="${escapeHTML(pl.name)}">${escapeHTML(pl.name)}</div>
-              <div class="yt-side-sub">${escapeHTML(pl.description || `${pl.items.length} video(s)`)}</div>
-              <div class="yt-side-actions">
-                <button type="button" class="yt-side-icon-btn" data-pl-action="play-all">&#9654; Play</button>
-                <button type="button" class="yt-side-icon-btn" data-pl-action="open">Open</button>
-                ${canEdit ? `<button type="button" class="yt-side-icon-btn" data-pl-action="delete" title="Delete playlist">&times;</button>` : ""}
-              </div>
-            </div>
-          </div>
-        `;
-      }).join("");
-      return;
-    }
-
+    const tab = state.activeSideTab === "history" ? "history" : "queue";
     const items = state[tab] || [];
+    if (toolbar) toolbar.hidden = items.length === 0;
     if (statusEl) {
-      if (tab === "queue") statusEl.textContent = items.length ? `${items.length} queued` : "Queue is empty";
-      else if (tab === "saved") statusEl.textContent = items.length ? `${items.length} saved` : "No saved items";
-      else statusEl.textContent = items.length ? `${items.length} watched` : "No watch history";
+      statusEl.textContent = tab === "queue" ? `${items.length} queued` : `${items.length} watched`;
     }
     if (clearBtn) clearBtn.hidden = items.length === 0;
     if (shuffleBtn) shuffleBtn.hidden = !(tab === "queue" && items.length > 1);
 
     if (!items.length) {
-      const emptyMsg = tab === "queue"
-        ? "Add videos with + Queue or Play All from a playlist."
-        : tab === "saved"
-          ? "Click ☆ Save under the player to bookmark videos here."
-          : "Videos and playlists you watch will appear here.";
+      const emptyMsg = tab === "queue" ? "Up next is empty" : "No watch history";
       listEl.innerHTML = `<div class="yt-side-empty">${escapeHTML(emptyMsg)}</div>`;
       return;
     }
 
     listEl.innerHTML = items.map((item, idx) => {
       const isActive = state.current && state.current.key === item.key;
-      const canRemove = true;
+      const hasChannel = Boolean(item.channel && item.channel !== "YouTube");
       return `
         <div class="yt-side-item ${isActive ? "is-active" : ""}" data-key="${escapeHTML(item.key)}" data-index="${idx}">
           <button type="button" class="yt-side-thumb" data-action="play" title="Play ${escapeHTML(item.title)}">
@@ -1764,16 +1732,16 @@
           </button>
           <div class="yt-side-info">
             <div class="yt-side-title" data-action="play" title="${escapeHTML(item.title)}">${escapeHTML(item.title)}</div>
-            <div class="yt-side-sub">${escapeHTML(item.channel || "YouTube")}</div>
+            ${hasChannel ? `<div class="yt-side-sub">${escapeHTML(item.channel)}</div>` : ""}
             <div class="yt-side-actions">
               ${tab === "queue" ? `
                 <button type="button" class="yt-side-icon-btn" data-action="move-up" title="Move up" ${idx === 0 ? "disabled" : ""}>&#8593;</button>
                 <button type="button" class="yt-side-icon-btn" data-action="move-down" title="Move down" ${idx === items.length - 1 ? "disabled" : ""}>&#8595;</button>
               ` : `
-                <button type="button" class="yt-side-icon-btn" data-action="enqueue" title="Add to Up Next Queue">+ Queue</button>
-                <button type="button" class="yt-side-icon-btn" data-action="add-playlist" title="Add to Playlist">+ Pl</button>
+                <button type="button" class="yt-side-icon-btn" data-action="enqueue" title="Add to queue">+</button>
+                <button type="button" class="yt-side-icon-btn" data-action="add-playlist" title="Add to playlist">List</button>
               `}
-              ${canRemove ? `<button type="button" class="yt-side-icon-btn" data-action="remove" title="Remove">&times;</button>` : ""}
+              <button type="button" class="yt-side-icon-btn" data-action="remove" title="Remove">&times;</button>
             </div>
           </div>
         </div>
@@ -1846,24 +1814,7 @@
     renderBrowseGrid();
   }
 
-  function updateSearchHelper(query) {
-    const helper = document.getElementById("yt-search-helper");
-    const label = document.getElementById("yt-search-query-label");
-    const link = document.getElementById("yt-external-search-link");
-    if (!helper) return;
-
-    const clean = (query || "").trim();
-    const looksLikeUrl = Boolean(parseYouTubeInput(clean));
-    const hasApiKey = Boolean(getApiKey());
-    if (!clean || looksLikeUrl || hasApiKey) {
-      helper.hidden = true;
-      return;
-    }
-
-    if (label) label.textContent = `"${clean}"`;
-    if (link) link.href = `https://www.youtube.com/results?search_query=${encodeURIComponent(clean)}`;
-    helper.hidden = false;
-  }
+  function updateSearchHelper() {}
 
   async function runApiSearch(query) {
     const apiKey = getApiKey();
@@ -1872,15 +1823,13 @@
     const section = document.getElementById("yt-search-results-section");
     const grid = document.getElementById("yt-search-results-grid");
     const label = document.getElementById("yt-api-query-label");
-    const openYt = document.getElementById("yt-api-open-yt");
     if (!section || !grid) return;
 
     const clean = query.trim();
     if (!clean) return;
 
     section.hidden = false;
-    if (label) label.textContent = `for "${clean}"`;
-    if (openYt) openYt.href = `https://www.youtube.com/results?search_query=${encodeURIComponent(clean)}`;
+    if (label) label.textContent = clean;
 
     const cacheKey = clean.toLowerCase();
     if (state.searchCache.has(cacheKey)) {
@@ -1888,7 +1837,7 @@
       return;
     }
 
-    grid.innerHTML = `<div class="yt-grid-empty">Searching YouTube for "${escapeHTML(clean)}"...</div>`;
+    grid.innerHTML = `<div class="yt-grid-empty">Searching...</div>`;
 
     try {
       const endpoint = new URL("https://www.googleapis.com/youtube/v3/search");
@@ -1967,8 +1916,6 @@
   function syncModeButtons() {
     const layout = document.getElementById("yt-layout");
     const theaterBtn = document.getElementById("yt-btn-theater");
-    const autoBtn = document.getElementById("yt-btn-autoplay");
-    const loopBtn = document.getElementById("yt-btn-loop");
     const speedSelect = document.getElementById("yt-speed-select");
     const embedBtn = document.getElementById("yt-btn-embed-mode");
     const embedLabel = document.getElementById("yt-embed-mode-label");
@@ -1977,16 +1924,6 @@
     if (theaterBtn) {
       theaterBtn.setAttribute("aria-pressed", String(state.theater));
       theaterBtn.classList.toggle("is-active", state.theater);
-    }
-    if (autoBtn) {
-      autoBtn.setAttribute("aria-pressed", String(state.autoNext));
-      autoBtn.classList.toggle("is-active", state.autoNext);
-      autoBtn.textContent = "Auto-Next";
-    }
-    if (loopBtn) {
-      loopBtn.setAttribute("aria-pressed", String(state.loop));
-      loopBtn.classList.toggle("is-active", state.loop);
-      loopBtn.textContent = "Loop";
     }
     if (speedSelect) speedSelect.value = String(state.playbackRate);
     if (embedBtn && embedLabel) {
@@ -2155,10 +2092,16 @@
     const omniForm = document.getElementById("yt-omni-form");
     const omniInput = document.getElementById("yt-omni-input");
     const omniClear = document.getElementById("yt-omni-clear");
-    const stageForm = document.getElementById("yt-stage-form");
-    const stageInput = document.getElementById("yt-stage-input");
+    const emptyFocusBtn = document.getElementById("yt-empty-focus-btn");
     const resumeBtn = document.getElementById("yt-btn-resume");
     const cloudSyncBtn = document.getElementById("yt-btn-cloud-sync");
+
+    if (emptyFocusBtn && omniInput) {
+      emptyFocusBtn.addEventListener("click", () => {
+        omniInput.focus();
+        omniInput.select();
+      });
+    }
 
     if (cloudSyncBtn) {
       cloudSyncBtn.addEventListener("click", () => loadCloudData({ silent: false }));
@@ -2226,26 +2169,6 @@
       });
     }
 
-    if (stageForm && stageInput) {
-      stageInput.addEventListener("paste", (e) => {
-        const pasted = (e.clipboardData && e.clipboardData.getData("text")) || "";
-        const parsed = parseYouTubeInput(pasted);
-        if (parsed) {
-          e.preventDefault();
-          stageInput.value = pasted.trim();
-          playItem(parsed, { autoplay: true });
-          showToast("Playing video");
-        }
-      });
-
-      stageForm.addEventListener("submit", (e) => {
-        e.preventDefault();
-        if (!handleUrlInputSubmission(stageInput.value)) {
-          showToast("Enter a valid YouTube link or ID");
-        }
-      });
-    }
-
     if (resumeBtn) {
       resumeBtn.addEventListener("click", () => {
         if (state.history[0]) playItem(state.history[0], { autoplay: true });
@@ -2275,36 +2198,16 @@
     // Watch controls
     const prevBtn = document.getElementById("yt-btn-prev");
     const nextBtn = document.getElementById("yt-btn-next");
-    const autoBtn = document.getElementById("yt-btn-autoplay");
-    const loopBtn = document.getElementById("yt-btn-loop");
     const speedSelect = document.getElementById("yt-speed-select");
     const theaterBtn = document.getElementById("yt-btn-theater");
-    const fullscreenBtn = document.getElementById("yt-btn-fullscreen");
     const saveBtn = document.getElementById("yt-btn-save");
     const addToPlBtn = document.getElementById("yt-btn-add-to-playlist");
     const enqueueBtn = document.getElementById("yt-btn-enqueue-current");
     const renameBtn = document.getElementById("yt-btn-rename");
     const copyLinkBtn = document.getElementById("yt-btn-copy-link");
-    const copyTimeBtn = document.getElementById("yt-btn-copy-time");
 
     if (prevBtn) prevBtn.addEventListener("click", playPrevInQueue);
     if (nextBtn) nextBtn.addEventListener("click", playNextInQueue);
-
-    if (autoBtn) {
-      autoBtn.addEventListener("click", () => {
-        state.autoNext = !state.autoNext;
-        saveLocalStorage();
-        syncModeButtons();
-      });
-    }
-
-    if (loopBtn) {
-      loopBtn.addEventListener("click", () => {
-        state.loop = !state.loop;
-        saveLocalStorage();
-        syncModeButtons();
-      });
-    }
 
     if (speedSelect) {
       speedSelect.addEventListener("change", () => {
@@ -2312,7 +2215,7 @@
         state.playbackRate = rate;
         saveLocalStorage();
         applyPlaybackRate(state.ytPlayer);
-        showToast(`Playback speed: ${rate}x`);
+        showToast(`${rate}x`);
       });
     }
 
@@ -2324,7 +2227,6 @@
       });
     }
 
-    if (fullscreenBtn) fullscreenBtn.addEventListener("click", toggleFullscreenPlayer);
     if (saveBtn) saveBtn.addEventListener("click", () => toggleSaveItem(state.current));
     if (addToPlBtn) addToPlBtn.addEventListener("click", () => openSaveToPlaylistModal(state.current));
     if (enqueueBtn) enqueueBtn.addEventListener("click", () => enqueueItem(state.current));
@@ -2407,7 +2309,6 @@
     };
 
     if (copyLinkBtn) copyLinkBtn.addEventListener("click", () => copyShare(false));
-    if (copyTimeBtn) copyTimeBtn.addEventListener("click", () => copyShare(true));
 
     const dismissError = document.getElementById("yt-error-dismiss");
     const switchEmbedError = document.getElementById("yt-error-switch-embed");
@@ -2488,8 +2389,6 @@
 
     // Playlists Strip & Detail Controls
     const newPlMainBtn = document.getElementById("yt-btn-new-playlist-main");
-    const newPlSideBtn = document.getElementById("yt-btn-new-playlist-side");
-    const refreshCloudBtn = document.getElementById("yt-btn-refresh-cloud");
     const detailPlayAll = document.getElementById("yt-detail-play-all");
     const detailQueueAll = document.getElementById("yt-detail-queue-all");
     const detailShare = document.getElementById("yt-detail-share");
@@ -2498,8 +2397,6 @@
     const detailClose = document.getElementById("yt-detail-close");
 
     if (newPlMainBtn) newPlMainBtn.addEventListener("click", () => openPlaylistModal(null));
-    if (newPlSideBtn) newPlSideBtn.addEventListener("click", () => openPlaylistModal(null));
-    if (refreshCloudBtn) refreshCloudBtn.addEventListener("click", () => loadCloudData({ silent: false }));
 
     if (detailPlayAll) {
       detailPlayAll.addEventListener("click", () => {
@@ -2582,23 +2479,11 @@
 
     const clearSideBtn = document.getElementById("yt-btn-clear-side");
     if (clearSideBtn) {
-      clearSideBtn.addEventListener("click", async () => {
-        const label = state.activeSideTab === "queue" ? "Up Next Queue" : state.activeSideTab === "saved" ? "Saved Library" : "Watch History";
-        if (!window.confirm(`Clear all items in ${label}?`)) return;
+      clearSideBtn.addEventListener("click", () => {
+        const label = state.activeSideTab === "queue" ? "Up Next" : "History";
+        if (!window.confirm(`Clear ${label}?`)) return;
         if (state.activeSideTab === "queue") state.queue = [];
-        else if (state.activeSideTab === "history") state.history = [];
-        else if (state.activeSideTab === "saved") {
-          const ids = state.cloudSaved.map(s => s.id).filter(Boolean);
-          if (sbClient && ids.length) {
-            const { error } = await sbClient.from("saved_videos").delete().in("id", ids);
-            if (error) {
-              showToast(`Could not clear saved library: ${error.message}`);
-              return;
-            }
-          }
-          state.cloudSaved = [];
-          state.localSaved = [];
-        }
+        else state.history = [];
         saveLocalStorage();
         rebuildMergedLists();
         renderNowPlayingMeta();
@@ -2824,10 +2709,8 @@
       });
     }
 
-    // Settings Modal (Optional API Key)
     const settingsDialog = document.getElementById("yt-settings-dialog");
     const settingsBtn = document.getElementById("yt-btn-settings");
-    const inlineSettingsBtn = document.getElementById("yt-btn-open-settings-inline");
     const settingsClose = document.getElementById("yt-settings-close");
     const settingsForm = document.getElementById("yt-settings-form");
     const apiKeyInput = document.getElementById("yt-api-key-input");
@@ -2841,7 +2724,6 @@
     };
 
     if (settingsBtn) settingsBtn.addEventListener("click", openSettings);
-    if (inlineSettingsBtn) inlineSettingsBtn.addEventListener("click", openSettings);
     if (settingsClose && settingsDialog) settingsClose.addEventListener("click", () => settingsDialog.close());
     if (settingsDialog) settingsDialog.addEventListener("click", (e) => { if (e.target === settingsDialog) settingsDialog.close(); });
     if (settingsForm) {
@@ -2849,7 +2731,6 @@
         e.preventDefault();
         setApiKey(apiKeyInput ? apiKeyInput.value : "");
         if (settingsDialog && settingsDialog.open) settingsDialog.close();
-        updateSearchHelper(state.filterQuery);
         showToast(getApiKey() ? "API search enabled" : "API key removed");
         if (getApiKey() && state.filterQuery) runApiSearch(state.filterQuery);
       });
@@ -2859,17 +2740,13 @@
         setApiKey("");
         if (apiKeyInput) apiKeyInput.value = "";
         if (searchSection) searchSection.hidden = true;
-        updateSearchHelper(state.filterQuery);
         if (settingsDialog && settingsDialog.open) settingsDialog.close();
-        showToast("API key removed.");
+        showToast("API key removed");
       });
     }
 
-    // Shortcuts Modal
     const shortcutsDialog = document.getElementById("yt-shortcuts-dialog");
-    const shortcutsBtn = document.getElementById("yt-btn-shortcuts");
     const shortcutsClose = document.getElementById("yt-shortcuts-close");
-    if (shortcutsBtn && shortcutsDialog) shortcutsBtn.addEventListener("click", () => shortcutsDialog.showModal());
     if (shortcutsClose && shortcutsDialog) shortcutsClose.addEventListener("click", () => shortcutsDialog.close());
     if (shortcutsDialog) shortcutsDialog.addEventListener("click", (e) => { if (e.target === shortcutsDialog) shortcutsDialog.close(); });
 
